@@ -13,13 +13,6 @@ One bash script that checks whether a machine or Kubernetes cluster can run a Ha
 delegate, and says what to fix when it can't. Hand it to whoever owns the network, have
 them run it where the delegate will go, and read the report.
 
-There are two scripts, one bash file each:
-
-| Script | Checks the ground for |
-|---|---|
-| `harness-delegate-preflight.sh` | The Harness delegate (this page) |
-| `harness-gitops-agent-preflight.sh` | The Harness GitOps agent and its Argo CD ([GitOps agent](#gitops-agent)) |
-
 It runs on Linux and macOS (bash 3.2 or later) and needs only `curl`. It installs nothing
 and changes nothing, apart from a short-lived probe pod in Kubernetes (with Helm values,
 also the ConfigMaps and Secrets it needs), which it deletes.
@@ -37,6 +30,10 @@ echo "d63707eb2142a413c755ba82c0d98e7022f6698717aa96916d5405175c493520  harness-
 ```
 
 The script and its checksum are also on the [v1.0.2 release](https://github.com/scarolan/harness-delegate-preflight/releases/tag/v1.0.2).
+
+> **Also installing the Harness GitOps agent?** A second script, `harness-gitops-agent-preflight.sh`,
+> checks the cluster and network for the GitOps agent and its Argo CD. See
+> [docs/gitops-agent.md](docs/gitops-agent.md).
 
 ## What it checks
 
@@ -58,24 +55,6 @@ When something fails it says why in plain words (a firewall dropping packets, a 
 refused, a proxy asking for credentials, TLS inspection with an untrusted CA, ...) and what
 to change. The summary ends with the delegate settings for this network, ready to paste
 into `helm upgrade` or a Docker run.
-
-## GitOps agent
-
-`harness-gitops-agent-preflight.sh` is the same kind of check for the Harness GitOps agent
-and the Argo CD that Harness installs with it. Run it before you install the agent. It
-checks the network, the images the chart installs, your Git server and the cluster, and
-says what to fix. It runs on Linux and macOS (bash 3.2 or later), needs only `curl` (plus
-`kubectl` for the cluster checks), and installs nothing. It changes nothing apart from a
-short-lived probe pod, which it deletes.
-
-```bash
-bash harness-gitops-agent-preflight.sh -n harness-gitops --git-url https://bitbucket.org/<workspace>/<repo>.git
-```
-
-Create the namespace first, because the Harness install doesn't. For a "Namespaced"
-install, add `--namespaced`. The summary ends with the `helm install` settings this
-cluster needs, such as `--set argo-cd.crds.install=false` when Argo CD CRDs already exist.
-What each check does, and why, is in [docs/gitops-agent.md](docs/gitops-agent.md).
 
 ## Examples
 
@@ -138,15 +117,12 @@ The summary says what to add to your values (a missing `accountId`, the right
 
 ## The report
 
-Both scripts work the same way. Every run saves a plain-text copy to
-`./harness-delegate-preflight-<time>.txt` (the GitOps script uses
-`./harness-gitops-agent-preflight-<time>.txt`). Use `--report FILE` to choose the name and
-`--no-report` for none. Proxy passwords and Git tokens are masked on screen and in the
-report. Nothing is sent anywhere. Send the report to Harness Support if you need help.
+Every run saves a plain-text copy to `./harness-delegate-preflight-<time>.txt` (`--report
+FILE` to choose, `--no-report` for none). Proxy passwords are shown as `****` on screen and
+in the report. Nothing is sent anywhere. Send the report to Harness Support if you need
+help.
 
 ## Exit status
-
-Both scripts use the same codes.
 
 | | |
 |---|---|
@@ -206,26 +182,6 @@ was left behind:
 export ACCOUNT=<account ID> URL=<its Harness URL>
 CONTEXT=rancher-desktop tests/k8s-scenarios.sh          # all of them
 CONTEXT=rancher-desktop tests/k8s-scenarios.sh netpol   # some
-```
-
-`tests/gitops-k8s-scenarios.sh` tests the GitOps script on a cluster, in a scratch namespace
-(`hgpf-test`) that it deletes at the end. It needs a cluster that enforces NetworkPolicies
-(EKS with the VPC CNI policy engine does). It creates three empty Argo CD CRDs for one scenario
-and deletes them after.
-
-| Scenario | Simulates |
-|---|---|
-| `baseline` | A ready namespace: exit 0 |
-| `no_namespace` | The namespace is missing: fails and says to create it |
-| `existing_crds` | Argo CD CRDs already installed: warns and prints `--set argo-cd.crds.install=false` |
-| `netpol` | Egress denied: the probe pod fails, not this machine |
-| `rbac` | A user who can't create what the chart installs: fails and names the verbs |
-| `bad_git_token` | A token the Git host refuses: "auth failed" |
-| `namespaced` | `--namespaced`: exit 0, cluster-wide checks skipped |
-
-```bash
-CONTEXT=<kube context> tests/gitops-k8s-scenarios.sh            # all of them
-CONTEXT=<kube context> tests/gitops-k8s-scenarios.sh netpol     # some
 ```
 
 `tests/create-fail.sh` needs no cluster. It feeds the preflight the errors each admission

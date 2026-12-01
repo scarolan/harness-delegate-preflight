@@ -17,6 +17,10 @@ bash harness-gitops-agent-preflight.sh -n harness-gitops --git-url https://bitbu
 Create the namespace first. The Harness install doesn't. For the delegate, see the
 [main README](../README.md).
 
+It works with any Git host that speaks HTTPS, such as GitHub, GitLab or Bitbucket Server.
+Bitbucket Cloud is the default. With `--git-url`, it tests the host in that URL instead.
+Use `--git-host` to test other hosts too.
+
 ## What it checks
 
 | Section | Checks |
@@ -51,6 +55,9 @@ bash harness-gitops-agent-preflight.sh --git-url https://bitbucket.org/<workspac
 # Test the service account's token (put it in an environment variable, never on the command line)
 export BB_TOKEN=<API token>
 bash harness-gitops-agent-preflight.sh --git-url https://bitbucket.org/<workspace>/<repo>.git --git-token-env BB_TOKEN
+
+# GitHub instead of Bitbucket: the hosts to test come from the URL
+bash harness-gitops-agent-preflight.sh --git-url https://github.com/<owner>/<repo>.git
 
 # The Namespaced option in the Harness wizard, a user who is admin in one namespace
 bash harness-gitops-agent-preflight.sh -n harness-gitops --namespaced
@@ -112,5 +119,24 @@ Support if you need help.
 
 ## Tests
 
-`tests/gitops-k8s-scenarios.sh` runs the script against a cluster. See
-[Tests in the README](../README.md#tests).
+`tests/gitops-k8s-scenarios.sh` runs the script against a cluster, in a scratch namespace
+(`hgpf-test`) that it deletes at the end. It needs a cluster that enforces NetworkPolicies
+(EKS with the VPC CNI policy engine, k3s, Rancher Desktop and Calico do). Run it as a cluster
+admin. For one scenario it creates three empty Argo CD CRDs and deletes them after. It skips
+that scenario if the cluster already has the CRDs.
+
+| Scenario | Simulates |
+|---|---|
+| `baseline` | A ready namespace: exit 0 |
+| `no_namespace` | The namespace is missing: fails and says to create it |
+| `existing_crds` | Argo CD CRDs already installed: warns and prints `--set argo-cd.crds.install=false` |
+| `netpol` | Egress denied: the probe pod fails, not this machine |
+| `rbac` | A user who can't create what the chart installs: fails and names the verbs |
+| `bad_git_token` | A token the Git host refuses: "auth failed" |
+| `namespaced` | `--namespaced` as a user who is admin in one namespace only: exit 0, cluster-wide checks skipped |
+
+```bash
+CONTEXT=<kube context> tests/gitops-k8s-scenarios.sh            # all of them
+CONTEXT=<kube context> tests/gitops-k8s-scenarios.sh netpol     # some
+GIT_URL=<a public repo> CONTEXT=<kube context> tests/gitops-k8s-scenarios.sh baseline
+```
