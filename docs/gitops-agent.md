@@ -1,95 +1,116 @@
 # GitOps agent preflight
 
-`harness-gitops-agent-preflight.sh` checks that a cluster and its network can run the
-Harness GitOps agent with the Argo CD that Harness installs. Run it before the install, from
-a machine that has `kubectl` access to the cluster.
+One bash script that checks whether a Kubernetes cluster and its network can run the
+Harness GitOps agent, with the Argo CD that Harness installs, and says what to fix when
+they can't. Hand it to whoever owns the cluster, have them run it before the install, and
+read the report.
 
-It needs `curl`. It uses `kubectl` for the cluster checks, `helm` to list the images, and
-`git` to test a repository. It installs nothing. It starts one short-lived probe pod and
-deletes it. It sends nothing anywhere. It masks proxy passwords and tokens in the screen and
-in the report.
-
-Exit status: 0 if nothing failed, 1 if a check failed, 2 for bad usage. Warnings don't fail.
+It runs on Linux and macOS (bash 3.2 or later) and needs only `curl`. The cluster checks
+also need `kubectl`. It uses `helm` to list the images and `git` to test a repository, if
+they're there. It installs nothing and changes nothing, apart from a short-lived probe pod,
+which it deletes.
 
 ```bash
-bash harness-gitops-agent-preflight.sh -n harness-gitops \
-  --git-url https://bitbucket.org/<workspace>/<repo>.git
+bash harness-gitops-agent-preflight.sh -n harness-gitops --git-url https://bitbucket.org/<workspace>/<repo>.git
 ```
 
-## Options you will use
+Create the namespace first. The Harness install doesn't. For the delegate, see the
+[main README](../README.md).
+
+## What it checks
+
+| Section | Checks |
+|---|---|
+| This machine | OS, architecture, the tools it found |
+| Proxy | Which proxy applies (`--proxy` or `HTTPS_PROXY`), and whether the network works without it |
+| Harness account | With `-a`, finds the cluster your account is on and warns if the URL you gave is a different one |
+| Harness endpoints | DNS, HTTPS, TLS (and whether something is inspecting it), clock skew, and the address the agent polls, `<Harness URL>/gitops`. Without a token that address answers HTTP 401, which is the expected answer. A web-filter block page has a different title and fails |
+| Images | Renders the GitOps chart with `helm template`, then tests every image: registry auth, the manifest for the nodes' architecture, and a real layer download. Without `helm` it uses the list for chart 1.3.0 |
+| Git server | HTTPS to the Git host (`bitbucket.org` and `api.bitbucket.org` by default), SSH on port 22 with `--git-ssh`, and with `--git-url` a real read of the repository: auth OK, auth failed, or repository not found |
+| Kubernetes version | The cluster against the Kubernetes versions the bundled Argo CD is tested on. The script knows Argo CD 3.3 (Kubernetes 1.32 to 1.35) and 3.5 (1.33 to 1.36). For other versions it says to check the Argo CD docs |
+| Namespace | It must exist, because the Harness install doesn't create it. Also Pod Security labels, quotas, LimitRanges and NetworkPolicies in it |
+| Permissions | `kubectl auth can-i` for what the chart creates. A failure names the missing resources and verbs. `--namespaced` skips the cluster-wide ones (ClusterRole, ClusterRoleBinding, CRD) |
+| Existing Argo CD | Argo CD CRDs and pods already on the cluster. This warns and doesn't fail. If the CRDs exist, the summary adds `--set argo-cd.crds.install=false` to the install command |
+| Capacity | About 2 vCPU and 4 GB for the agent plus Argo CD (4 vCPU and 8 GB with `--ha`), and 20 GB of node disk. These are estimates |
+| From inside the cluster | Starts a pod from the agent image and reruns the network checks from it, so you test the cluster's egress, not your laptop's. The Git repository read stays on your machine, so the token never goes into the cluster. An image pull that fails is classified: tag missing, auth, or network. A pod the cluster refuses to create is too: Pod Security, Gatekeeper, Kyverno, Binary Authorization, a quota or LimitRange, RBAC |
+| `--check host[:port]` | Anything else the agent needs: other Git servers, artifact repos, cloud APIs |
+
+When something fails it says why in plain words (a firewall dropping packets, a NetworkPolicy
+blocking egress, a proxy asking for credentials, TLS inspection with an untrusted CA, ...)
+and what to change. The summary ends with the `helm install` settings for this cluster.
+
+Do not delete Argo CD CRDs to make room for the agent. Deleting a CRD deletes every Argo CD
+Application and project of that kind.
+
+## Examples
+
+```bash
+# The defaults: namespace harness-gitops, Bitbucket Cloud, a read of one repository
+bash harness-gitops-agent-preflight.sh --git-url https://bitbucket.org/<workspace>/<repo>.git
+
+# Test the service account's token (put it in an environment variable, never on the command line)
+export BB_TOKEN=<API token>
+bash harness-gitops-agent-preflight.sh --git-url https://bitbucket.org/<workspace>/<repo>.git --git-token-env BB_TOKEN
+
+# The Namespaced option in the Harness wizard, a user who is admin in one namespace
+bash harness-gitops-agent-preflight.sh -n harness-gitops --namespaced
+
+# High availability, and SSH to the Git server too
+bash harness-gitops-agent-preflight.sh --ha --git-ssh
+
+# Behind a proxy
+bash harness-gitops-agent-preflight.sh --proxy http://user:pass@proxy.corp:3128
+
+# The images are mirrored into your own registry
+bash harness-gitops-agent-preflight.sh --image registry.corp.com/harness/gitops-agent:v0.128.0 \
+  --image registry.corp.com/harness/argocd:v3.5.3 --image-pull-secret regcred
+```
+
+`--help` lists every option. The ones you will use most:
 
 | Option | Use |
 |---|---|
-| `-n NS` | The namespace for the agent. It must exist |
-| `--namespaced` | You chose "Namespaced" in the wizard. Skips cluster-wide checks |
-| `--ha` | You chose "High Availability". Raises the capacity estimate |
+| `-n NS` | The namespace for the agent. Default `harness-gitops`. It must exist |
+| `-a ID` | Your Harness account ID, to confirm it is on the Harness cluster you use |
+| `--namespaced` | You chose "Namespaced" in the wizard |
+| `--ha` | You chose "High Availability" |
 | `--git-url URL` | A repository the agent will read. Repeat for more |
 | `--git-token-env VAR` | The name of an environment variable that holds the Git token |
 | `--git-ssh` | Also test SSH (port 22) to the Git host |
-| `--proxy URL` | The proxy to test. Default: `HTTPS_PROXY` |
 | `--no-in-cluster` | Skip the probe pod |
-| `--image IMAGE` | Test this image instead of the chart's list (for mirrors) |
-| `--report FILE`, `--no-report` | Where the report goes. Default: `./harness-gitops-agent-preflight-<time>.txt` |
+| `--probe-image IMAGE` | Run the probe pod from this image. It needs `bash` and `curl` |
 
-Run `--help` for the rest.
+## The install command
 
-## What each check does
-
-1. **This machine.** OS, architecture and the tools found.
-2. **Harness account.** With `--account-id`, it asks Harness which cluster the account is on
-   and fails if you gave the wrong URL.
-3. **Harness endpoints.** DNS, HTTPS, the TLS certificate (and whether something re-signs
-   it), and the clock. It also tests the address the agent polls, `<harness url>/gitops`.
-   Without a token it answers HTTP 401, which is the expected answer. The script also
-   accepts 200, 403, 404 and 405 if the page title says Harness. A web-filter block page has a
-   different title and fails.
-4. **Images.** It renders the GitOps chart with `helm template` and tests every image in
-   it: registry login, the manifest for the node architecture, and a real layer download.
-   Without `helm`, it uses the list for chart 1.3.0.
-5. **Git.** HTTPS to the Git host (default `bitbucket.org` and `api.bitbucket.org`), and
-   SSH with `--git-ssh`. With `--git-url` it runs `git ls-remote` and reports one of:
-   auth OK, auth failed, or repository not found. The token comes from the environment
-   variable you name. It never appears in a command line or in the output.
-6. **Kubernetes version.** It compares the cluster with the Kubernetes versions the bundled
-   Argo CD is tested on. The script knows Argo CD 3.3 (Kubernetes 1.32 to 1.35) and 3.5
-   (1.33 to 1.36). For other versions it tells you to check the Argo CD docs.
-7. **Namespace.** It must exist. The Harness install doesn't create it. The script also
-   reports Pod Security labels, quotas, LimitRanges and NetworkPolicies in it.
-8. **Permissions.** `kubectl auth can-i` for create, get, list, patch and delete on
-   Deployments, Services, StatefulSets, NetworkPolicies, ServiceAccounts, Roles,
-   RoleBindings, ConfigMaps and Secrets, and (without `--namespaced`) ClusterRoles,
-   ClusterRoleBindings and CRDs. A failure names the missing resources and verbs.
-9. **Existing Argo CD.** It looks for the `applications`, `applicationsets` and
-   `appprojects` CRDs, and for Argo CD pods in any namespace. This is a warning, not a
-   failure. If the CRDs exist, the summary adds `--set argo-cd.crds.install=false` to the
-   install command. Do not delete the CRDs to make room. Deleting a CRD deletes every
-   object of that kind.
-10. **Capacity.** About 2 vCPU and 4 GB for the agent plus Argo CD (4 vCPU and 8 GB with
-    `--ha`), and 20 GB of node disk. These are estimates.
-11. **From inside the cluster.** It starts a pod from the agent image and runs checks 3 to
-    5 from there, except the repository read in check 5. That stays on this machine so the
-    Git token never goes into the cluster. A laptop and a pod often have different network paths (NAT, NetworkPolicies,
-    node proxies). A failed image pull is sorted into: tag missing, login, or network. A pod
-    the cluster refuses is sorted into: Pod Security, Gatekeeper, Kyverno, Binary
-    Authorization, quota, LimitRange or RBAC. The probe pod needs `bash` and `curl` in the
-    image. If the image lacks them, use `--probe-image`.
-
-## The summary
-
-The summary lists what failed, what to look at, and an install command with the settings
-this network needs:
+The summary ends with the settings this cluster needs:
 
 ```
 helm repo add harness-gitops https://harness.github.io/gitops-helm
-helm install <agent-name> harness-gitops/gitops-helm --namespace <ns> -f <values.yaml from the wizard> \
+helm install <agent-name> harness-gitops/gitops-helm --namespace <ns> -f <values.yaml from the Harness wizard> \
   --set argo-cd.crds.install=false      # only if Argo CD CRDs exist
   --set agent.proxy.enabled=true ...    # only if a proxy is needed
   --set agent.existingSecrets.caBundle=harness-agent-ca   # only if TLS is inspected
 ```
 
-Get `values.yaml` from the Harness wizard (Helm Chart tab). The script never asks for it
-and never reads it.
+Get `values.yaml` from the Harness wizard (the Helm Chart tab). The script never asks for
+it and never reads it.
+
+## The report
+
+Every run saves a plain-text copy to `./harness-gitops-agent-preflight-<time>.txt`. Use
+`--report FILE` to choose the name and `--no-report` for none. Proxy passwords and Git tokens
+are masked on screen and in the report. Nothing is sent anywhere. Send the report to Harness
+Support if you need help.
+
+## Exit status
+
+| | |
+|---|---|
+| 0 | Nothing failed (warnings are fine) |
+| 1 | At least one check failed |
+| 2 | Bad usage |
 
 ## Tests
 
-`tests/gitops-k8s-scenarios.sh` runs the script against a cluster. See the README.
+`tests/gitops-k8s-scenarios.sh` runs the script against a cluster. See
+[Tests in the README](../README.md#tests).

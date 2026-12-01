@@ -13,6 +13,13 @@ One bash script that checks whether a machine or Kubernetes cluster can run a Ha
 delegate, and says what to fix when it can't. Hand it to whoever owns the network, have
 them run it where the delegate will go, and read the report.
 
+There are two scripts, one bash file each:
+
+| Script | Checks the ground for |
+|---|---|
+| `harness-delegate-preflight.sh` | The Harness delegate (this page) |
+| `harness-gitops-agent-preflight.sh` | The Harness GitOps agent and its Argo CD ([GitOps agent](#gitops-agent)) |
+
 It runs on Linux and macOS (bash 3.2 or later) and needs only `curl`. It installs nothing
 and changes nothing, apart from a short-lived probe pod in Kubernetes (with Helm values,
 also the ConfigMaps and Secrets it needs), which it deletes.
@@ -54,18 +61,21 @@ into `helm upgrade` or a Docker run.
 
 ## GitOps agent
 
-`harness-gitops-agent-preflight.sh` is a second script for the Harness GitOps agent and the
-Argo CD that Harness installs with it. Run it before you install the agent. It checks the
-network, the images, your Git server and the cluster, and prints the `helm install` settings
-that fit. It installs nothing. Like the delegate script, it starts one short-lived probe pod
-and deletes it.
+`harness-gitops-agent-preflight.sh` is the same kind of check for the Harness GitOps agent
+and the Argo CD that Harness installs with it. Run it before you install the agent. It
+checks the network, the images the chart installs, your Git server and the cluster, and
+says what to fix. It runs on Linux and macOS (bash 3.2 or later), needs only `curl` (plus
+`kubectl` for the cluster checks), and installs nothing. It changes nothing apart from a
+short-lived probe pod, which it deletes.
 
 ```bash
 bash harness-gitops-agent-preflight.sh -n harness-gitops --git-url https://bitbucket.org/<workspace>/<repo>.git
 ```
 
-Create the namespace first. The Harness install doesn't. For a "Namespaced" install, add
-`--namespaced`. What each check does, and why, is in [docs/gitops-agent.md](docs/gitops-agent.md).
+Create the namespace first, because the Harness install doesn't. For a "Namespaced"
+install, add `--namespaced`. The summary ends with the `helm install` settings this
+cluster needs, such as `--set argo-cd.crds.install=false` when Argo CD CRDs already exist.
+What each check does, and why, is in [docs/gitops-agent.md](docs/gitops-agent.md).
 
 ## Examples
 
@@ -128,12 +138,15 @@ The summary says what to add to your values (a missing `accountId`, the right
 
 ## The report
 
-Every run saves a plain-text copy to `./harness-delegate-preflight-<time>.txt` (`--report
-FILE` to choose, `--no-report` for none). Proxy passwords are shown as `****` on screen and
-in the report. Nothing is sent anywhere. Send the report to Harness Support if you need
-help.
+Both scripts work the same way. Every run saves a plain-text copy to
+`./harness-delegate-preflight-<time>.txt` (the GitOps script uses
+`./harness-gitops-agent-preflight-<time>.txt`). Use `--report FILE` to choose the name and
+`--no-report` for none. Proxy passwords and Git tokens are masked on screen and in the
+report. Nothing is sent anywhere. Send the report to Harness Support if you need help.
 
 ## Exit status
+
+Both scripts use the same codes.
 
 | | |
 |---|---|
