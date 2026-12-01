@@ -52,6 +52,21 @@ refused, a proxy asking for credentials, TLS inspection with an untrusted CA, ..
 to change. The summary ends with the delegate settings for this network, ready to paste
 into `helm upgrade` or a Docker run.
 
+## GitOps agent
+
+`harness-gitops-agent-preflight.sh` is a second script for the Harness GitOps agent and the
+Argo CD that Harness installs with it. Run it before you install the agent. It checks the
+network, the images, your Git server and the cluster, and prints the `helm install` settings
+that fit. It installs nothing. Like the delegate script, it starts one short-lived probe pod
+and deletes it.
+
+```bash
+bash harness-gitops-agent-preflight.sh -n harness-gitops --git-url https://bitbucket.org/<workspace>/<repo>.git
+```
+
+Create the namespace first. The Harness install doesn't. For a "Namespaced" install, add
+`--namespaced`. What each check does, and why, is in [docs/gitops-agent.md](docs/gitops-agent.md).
+
 ## Examples
 
 ```bash
@@ -178,6 +193,26 @@ was left behind:
 export ACCOUNT=<account ID> URL=<its Harness URL>
 CONTEXT=rancher-desktop tests/k8s-scenarios.sh          # all of them
 CONTEXT=rancher-desktop tests/k8s-scenarios.sh netpol   # some
+```
+
+`tests/gitops-k8s-scenarios.sh` tests the GitOps script on a cluster, in a scratch namespace
+(`hgpf-test`) that it deletes at the end. It needs a cluster that enforces NetworkPolicies
+(EKS with the VPC CNI policy engine does). It creates three empty Argo CD CRDs for one scenario
+and deletes them after.
+
+| Scenario | Simulates |
+|---|---|
+| `baseline` | A ready namespace: exit 0 |
+| `no_namespace` | The namespace is missing: fails and says to create it |
+| `existing_crds` | Argo CD CRDs already installed: warns and prints `--set argo-cd.crds.install=false` |
+| `netpol` | Egress denied: the probe pod fails, not this machine |
+| `rbac` | A user who can't create what the chart installs: fails and names the verbs |
+| `bad_git_token` | A token the Git host refuses: "auth failed" |
+| `namespaced` | `--namespaced`: exit 0, cluster-wide checks skipped |
+
+```bash
+CONTEXT=<kube context> tests/gitops-k8s-scenarios.sh            # all of them
+CONTEXT=<kube context> tests/gitops-k8s-scenarios.sh netpol     # some
 ```
 
 `tests/create-fail.sh` needs no cluster. It feeds the preflight the errors each admission
