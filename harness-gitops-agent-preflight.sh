@@ -32,7 +32,7 @@ URL=""; ACCOUNT_ID=""; NAMESPACE="harness-gitops"; KCONTEXT=""; AS_USER=""
 IN_CLUSTER="auto"; IMAGES_CLI=""; IMAGE_PULL_SECRET=""; POD_LABELS=""; POD_TIMEOUT=300
 PROXY_OPT=""; NOPROXY_OPT=""; DIRECT_ONLY=0; EXTRA_CHECKS=""; REPORT=""; NO_REPORT=0
 T=8; COLOR="auto"; SYMBOLS="auto"; INTERACTIVE="auto"; IN_POD=0; VERBOSE=0
-NAMESPACED=0; HA=0; GIT_URLS=""; GIT_HOSTS=""; GIT_SSH=0; GIT_USER=""; GIT_TOKEN_ENV=""
+WRONG_CLUSTER=""; NAMESPACED=0; HA=0; GIT_URLS=""; GIT_HOSTS=""; GIT_SSH=0; GIT_USER=""; GIT_TOKEN_ENV=""
 HELM_SETS=(); HELM_CHART=""; HELM_CHART_VERSION=""; PROBE_IMAGES=""; PROBE_IMAGE_OPT=""
 
 usage() {
@@ -64,8 +64,10 @@ Your Git server
                           host works and that the credentials work
       --git-host HOST     Git host to test [bitbucket.org and api.bitbucket.org]
       --git-ssh           Also test SSH (port 22) to the Git host
-      --git-user NAME     User name for the token [x-bitbucket-api-token-auth for
-                          bitbucket.org, otherwise git]
+      --git-user NAME     User name for the token. For a Bitbucket Cloud API token, use
+                          the account's Bitbucket user name (not the email). Without it:
+                          x-bitbucket-api-token-auth for bitbucket.org, which works only
+                          for repository or workspace access tokens. Otherwise git
       --git-token-env VAR The name of an environment variable that holds an access token
                           for --git-url. The token is never printed or stored
 
@@ -1075,7 +1077,10 @@ section_git() {
       esac
     fi
   done
-  [ "$IN_POD" = 1 ] && return 0
+  if [ "$IN_POD" = 1 ]; then
+    [ -n "${HGPF_GIT_READ:-}" ] && info "Repository read" "runs on the workstation only, so the token never goes into the cluster"
+    return 0
+  fi
   [ -n "$GIT_URLS" ] || { [ -z "$GIT_TOKEN_ENV" ] || info "Git credentials" "--git-token-env needs a --git-url to test"; return 0; }
   have git || { info "git" "not installed: can't test the repository"; return 0; }
   for u in $GIT_URLS; do
@@ -1087,7 +1092,8 @@ section_git() {
           with_timeout 40 git ls-remote --heads "$u" 2>&1 >/dev/null; printf '\n%s' "$?")
     rc=${out##*$'\n'}; out=$(printf '%s' "${out%$'\n'*}" | head -5)
     local lc bb_hint=""; lc=$(lower "$out")
-    case $h in *bitbucket.org) bb_hint=" For Bitbucket Cloud use an API token for the service account, with user name ${GIT_USER:-x-bitbucket-api-token-auth}." ;; esac
+    case $h in *bitbucket.org) if [ -n "$GIT_USER" ]; then bb_hint=" Bitbucket Cloud: check that $GIT_USER is the account's Bitbucket user name, not its email."
+      else bb_hint=" Bitbucket Cloud: an API token needs --git-user <Bitbucket user name>. Without it the check uses x-bitbucket-api-token-auth, which works only for access tokens."; fi ;; esac
     if [ "$rc" = 0 ]; then
       if [ -n "$GIT_TOKEN_ENV" ]; then pass "Repository $(basename "$u")" "auth OK: the token can read $u"
       else pass "Repository $(basename "$u")" "readable without credentials (a public repository)"; fi
@@ -1520,7 +1526,9 @@ $fix"
   [ -n "$PROXY_URL" ] && fwd="HGPF_FWD_PROXY=$(printf '%q' "$PROXY_URL")"
   [ -n "$NOPROXY_LIST" ] && fwd="$fwd
 HGPF_FWD_NOPROXY=$(printf '%q' "$NOPROXY_LIST")"
-  local args="--in-pod --color $COLOR --symbols $SYMBOLS --timeout $T --url $MGR_BASE --probe-images $(printf '%s' "$IMAGES" | tr ' ' ',')"
+  [ -n "$GIT_URLS" ] && fwd="$fwd
+HGPF_GIT_READ=1"
+  local args="--in-pod --color $COLOR --symbols $SYMBOLS --timeout $T --url ${WRONG_CLUSTER:-$MGR_BASE} --probe-images $(printf '%s' "$IMAGES" | tr ' ' ',')"
   [ -n "$ACCOUNT_ID" ] && args="$args --account-id $ACCOUNT_ID"
   [ "$DIRECT_ONLY" = 1 ] && args="$args --direct"
   [ "$VERBOSE" = 1 ] && args="$args --verbose"
