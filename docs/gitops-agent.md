@@ -52,9 +52,11 @@ Application and project of that kind.
 # The defaults: namespace harness-gitops, Bitbucket Cloud, a read of one repository
 bash harness-gitops-agent-preflight.sh --git-url https://bitbucket.org/<workspace>/<repo>.git
 
-# Test the service account's token (put it in an environment variable, never on the command line)
-export BB_TOKEN=<API token>
-bash harness-gitops-agent-preflight.sh --git-url https://bitbucket.org/<workspace>/<repo>.git --git-token-env BB_TOKEN
+# Test the service account's API token. read -rs keeps it out of your shell history.
+# For a Bitbucket Cloud API token, --git-user is the account's Bitbucket user name, not its email
+read -rs BB_TOKEN && export BB_TOKEN
+bash harness-gitops-agent-preflight.sh --git-url https://bitbucket.org/<workspace>/<repo>.git \
+  --git-user <Bitbucket user name> --git-token-env BB_TOKEN
 
 # GitHub instead of Bitbucket: the hosts to test come from the URL
 bash harness-gitops-agent-preflight.sh --git-url https://github.com/<owner>/<repo>.git
@@ -82,6 +84,7 @@ bash harness-gitops-agent-preflight.sh --image registry.corp.com/harness/gitops-
 | `--namespaced` | You chose "Namespaced" in the wizard |
 | `--ha` | You chose "High Availability" |
 | `--git-url URL` | A repository the agent will read. Repeat for more |
+| `--git-user NAME` | The user name for the token. For a Bitbucket Cloud API token, the account's Bitbucket user name. The default, `x-bitbucket-api-token-auth`, works only for repository or workspace access tokens |
 | `--git-token-env VAR` | The name of an environment variable that holds the Git token |
 | `--git-ssh` | Also test SSH (port 22) to the Git host |
 | `--no-in-cluster` | Skip the probe pod |
