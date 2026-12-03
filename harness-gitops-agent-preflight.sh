@@ -16,7 +16,7 @@
 # Run with --help for every option.
 # HGPF_SCRIPT_MARKER: the in-cluster check looks for this word in the script file.
 
-VERSION="0.1.0"
+VERSION="1.1.0"
 HARNESS_URL_DEFAULT="https://app.harness.io"
 GITOPS_CHART_REPO="https://harness.github.io/gitops-helm"
 GITOPS_CHART="gitops-helm"

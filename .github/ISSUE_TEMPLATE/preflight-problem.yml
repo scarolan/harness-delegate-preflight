@@ -7,18 +7,18 @@ body:
       value: |
         Thanks for trying it. The saved report is what helps most. **Before you paste it,
         remove anything you don't want public**: account IDs, internal hostnames and IPs,
-        proxy hosts. Proxy passwords are already shown as `****`. Never paste a delegate token.
+        proxy hosts. Proxy passwords are already shown as `****`. Never paste a delegate token or a Git token.
   - type: input
     id: version
     attributes:
       label: Preflight version
-      description: The first line of the output, e.g. "Harness Delegate preflight v1.0.2"
+      description: The first line of the output, e.g. "Harness Delegate preflight v1.1.0" or "Harness GitOps agent preflight v1.1.0"
     validations:
       required: true
   - type: dropdown
     id: where
     attributes:
-      label: Where the delegate will run
+      label: Where the delegate or GitOps agent will run
       options:
         - EKS
         - GKE
@@ -59,7 +59,7 @@ body:
     attributes:
       label: The report
       description: >-
-        The saved ./harness-delegate-preflight-<time>.txt (or the screen output). Attach the
+        The saved report, ./harness-delegate-preflight-<time>.txt or ./harness-gitops-agent-preflight-<time>.txt (or the screen output). Attach the
         file or paste it here, redacted.
       render: text
     validations:

@@ -11,8 +11,17 @@ they're there. It installs nothing and changes nothing, apart from a short-lived
 which it deletes.
 
 ```bash
+curl -fsSLO https://raw.githubusercontent.com/scarolan/harness-delegate-preflight/v1.1.0/harness-gitops-agent-preflight.sh
 bash harness-gitops-agent-preflight.sh -n harness-gitops --git-url https://bitbucket.org/<workspace>/<repo>.git
 ```
+
+To check the download first, compare its SHA-256:
+
+```bash
+echo "d872eae32d2a54586c4d25d8e54e39deed6e586b9327325163652de58a56fe45  harness-gitops-agent-preflight.sh" | shasum -a 256 -c   # or sha256sum -c
+```
+
+The script and its checksum are also on the [v1.1.0 release](https://github.com/scarolan/harness-delegate-preflight/releases/tag/v1.1.0).
 
 Create the namespace first. The Harness install doesn't. For the delegate, see the
 [main README](../README.md).

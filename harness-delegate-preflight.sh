@@ -15,7 +15,7 @@
 #
 # Run with --help for every option. HDPF_SCRIPT_MARKER (the in-cluster check looks for this)
 
-VERSION="1.0.2"
+VERSION="1.1.0"
 DEFAULT_GAR_REPO="us-docker.pkg.dev/gar-prod-setup/harness-public/harness/delegate"
 DEFAULT_DH_REPO="harness/delegate"
 FALLBACK_TAG="26.11.90410"
