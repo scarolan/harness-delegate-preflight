@@ -26,7 +26,7 @@ Use `--git-host` to test other hosts too.
 | Section | Checks |
 |---|---|
 | This machine | OS, architecture, the tools it found |
-| Proxy | Which proxy applies (`--proxy` or `HTTPS_PROXY`), and whether the network works without it |
+| Proxy | Which proxy applies (`--proxy` or `HTTPS_PROXY`). A proxy on localhost (an SSM or SSH tunnel) is this machine only. The script doesn't give it to the probe pod or put it in the install command. kubectl keeps the shell's proxy, or uses `--kube-proxy` |
 | Harness account | With `-a`, finds the cluster your account is on and warns if the URL you gave is a different one |
 | Harness endpoints | DNS, HTTPS, TLS (and whether something is inspecting it), clock skew, and the address the agent polls, `<Harness URL>/gitops`. Without a token that address answers HTTP 401, which is the expected answer. A web-filter block page has a different title and fails |
 | Images | Renders the GitOps chart with `helm template`, then tests every image: registry auth, the manifest for the nodes' architecture, and a real layer download. Without `helm` it uses the list for chart 1.3.0 |
@@ -70,6 +70,17 @@ bash harness-gitops-agent-preflight.sh --ha --git-ssh
 # Behind a proxy
 bash harness-gitops-agent-preflight.sh --proxy http://user:pass@proxy.corp:3128
 
+# The API server is reached through a tunnel on this machine, and pods use a different proxy
+bash harness-gitops-agent-preflight.sh --kube-proxy http://localhost:8888 \
+  --pod-proxy http://proxy.corp:3128
+
+# On EKS the context is an ARN. The cluster name is enough
+bash harness-gitops-agent-preflight.sh --context vz-dev
+
+# Every node has a taint. The probe pod needs the same tolerations as the agent
+bash harness-gitops-agent-preflight.sh --toleration CriticalAddonsOnly:NoSchedule \
+  --node-selector role=platform
+
 # The images are mirrored into your own registry
 bash harness-gitops-agent-preflight.sh --image registry.corp.com/harness/gitops-agent:v0.128.0 \
   --image registry.corp.com/harness/argocd:v3.5.3 --image-pull-secret regcred
@@ -89,6 +100,11 @@ bash harness-gitops-agent-preflight.sh --image registry.corp.com/harness/gitops-
 | `--git-ssh` | Also test SSH (port 22) to the Git host |
 | `--no-in-cluster` | Skip the probe pod |
 | `--probe-image IMAGE` | Run the probe pod from this image. It needs `bash` and `curl` |
+| `--context NAME` | The kube context. On EKS, the cluster name matches the end of the ARN |
+| `--toleration KEY[=VALUE]:EFFECT` | A toleration for the probe pod. Repeat for more. Without `=VALUE` the operator is Exists. If the probe pod can't be scheduled because of a taint, the script lists the flags to add |
+| `--node-selector K=V` | A node label the probe pod must match. Repeat for more |
+| `--pod-proxy URL` | The proxy the probe pod uses, or `none`. By default, the proxy this machine uses (`--proxy` or `HTTPS_PROXY`), unless it is on localhost |
+| `--kube-proxy URL` | The proxy kubectl uses to reach the API server. By default kubectl keeps the shell's `HTTPS_PROXY` |
 
 ## The install command
 
@@ -100,7 +116,13 @@ helm install <agent-name> harness-gitops/gitops-helm --namespace <ns> -f <values
   --set argo-cd.crds.install=false      # only if Argo CD CRDs exist
   --set agent.proxy.enabled=true ...    # only if a proxy is needed
   --set agent.existingSecrets.caBundle=harness-agent-ca   # only if TLS is inspected
+  --set-string 'global.tolerations[0].key=...'            # only with --toleration
+  --set-string 'global.nodeSelector.role=platform'        # only with --node-selector
 ```
+
+`global.tolerations` and `global.nodeSelector` reach the agent and every Argo CD pod in
+chart 1.3.0. The upgrader CronJob doesn't take them. A proxy on localhost never goes into the
+install command, because pods can't reach this machine.
 
 Get `values.yaml` from the Harness wizard (the Helm Chart tab). The script never asks for
 it and never reads it.
@@ -138,6 +160,9 @@ that scenario if the cluster already has the CRDs.
 | `rbac` | A user who can't create what the chart installs: fails and names the verbs |
 | `bad_git_token` | A token the Git host refuses: "auth failed" |
 | `namespaced` | `--namespaced` as a user who is admin in one namespace only: exit 0, cluster-wide checks skipped |
+| `tunnel` | The API server is reachable only through a proxy on localhost, with an EKS-style ARN context. Checks the shell's proxy, `--kube-proxy`, no proxy, and a cluster name that matches two contexts. Needs `python3` |
+| `pod_proxy` | `--pod-proxy` with a proxy pods can't reach (the password stays hidden), and `--pod-proxy none` |
+| `taint` | Every node tainted for a minute or two (NoSchedule, so nothing running moves). Without `--toleration` it fails and lists the flag. With it, exit 0 and the install command gets `global.tolerations`. A `--node-selector` no node matches fails |
 
 ```bash
 CONTEXT=<kube context> tests/gitops-k8s-scenarios.sh            # all of them
