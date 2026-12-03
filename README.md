@@ -188,6 +188,22 @@ CONTEXT=rancher-desktop tests/k8s-scenarios.sh netpol   # some
 controller returns, including GKE's Binary Authorization, and checks what it blames and
 suggests.
 
+## Changing the scripts
+
+Both preflights are single files, so you can `curl` one and run it. The code they share
+(output, curl and proxy handling, the TLS, DNS and registry checks, the admission-error
+explanations) lives in `lib/common.sh`, and each script carries a copy of it between its
+`# >>> lib/common.sh` and `# <<< lib/common.sh` lines. Edit `lib/common.sh`, never the copy,
+then run:
+
+```bash
+./build.sh           # update both scripts' copies
+./build.sh --check   # exit 1 if a copy is out of date (CI runs this on every pull request)
+```
+
+What differs between the delegate and the GitOps agent (names, Helm keys, fix wording) is set
+in each script's "Words the shared code uses" block, just above its copy.
+
 ## License
 
 [Apache 2.0](LICENSE). Not an official Harness tool, and not supported by Harness.
