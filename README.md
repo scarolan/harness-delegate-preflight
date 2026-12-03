@@ -18,7 +18,7 @@ and changes nothing, apart from a short-lived probe pod in Kubernetes (with Helm
 also the ConfigMaps and Secrets it needs), which it deletes.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/scarolan/harness-delegate-preflight/v1.0.1/harness-delegate-preflight.sh
+curl -fsSLO https://raw.githubusercontent.com/scarolan/harness-delegate-preflight/v1.0.2/harness-delegate-preflight.sh
 bash harness-delegate-preflight.sh
 ```
 
@@ -26,10 +26,10 @@ With no options it asks for your account ID (or the Harness URL from your browse
 where the delegate will run. To check the download first, compare its SHA-256:
 
 ```bash
-echo "c58d8dd7ade26c02dee3cd4a23d30fd2d1148bca403ece4abb03b564063cd26a  harness-delegate-preflight.sh" | shasum -a 256 -c   # or sha256sum -c
+echo "d63707eb2142a413c755ba82c0d98e7022f6698717aa96916d5405175c493520  harness-delegate-preflight.sh" | shasum -a 256 -c   # or sha256sum -c
 ```
 
-The script and its checksum are also on the [v1.0.1 release](https://github.com/scarolan/harness-delegate-preflight/releases/tag/v1.0.1).
+The script and its checksum are also on the [v1.0.2 release](https://github.com/scarolan/harness-delegate-preflight/releases/tag/v1.0.2).
 
 ## What it checks
 
@@ -42,8 +42,8 @@ The script and its checksum are also on the [v1.0.1 release](https://github.com/
 | Harness manager | HTTPS, TLS (and whether something is inspecting it), clock skew, the account's status, the log service, the WebSocket the delegate gets tasks over |
 | Delegate image | Registry auth, the manifest for this architecture, a real layer download from the registry's CDN, Docker Hub as a fallback, the Helm chart repo |
 | Helm values (`-f`) | That the chart renders with them, and the account, URL, image, proxy and CA they set. Then the in-cluster checks run in the pod they make ([below](#installing-with-helm-test-your-values)) |
-| Kubernetes (`-t k8s`) | API server, nodes and their memory, the namespace, NetworkPolicies, RBAC for the chart, Helm |
-| From inside the cluster | Starts a pod from the delegate image and reruns the network checks from it, so you test the cluster's egress, not your laptop's. An image pull that fails is classified: tag missing, auth, or network. A pod the cluster refuses to create is too: Binary Authorization, Gatekeeper / Policy Controller, Kyverno, Pod Security, a quota or LimitRange, RBAC. Those leave the delegate with no pods at all while `helm install` says "deployed" |
+| Kubernetes (`-t k8s`) | API server, nodes and their memory, the namespace, NetworkPolicies, RBAC for the chart, Helm. kubectl reaches the API server the way it does in your shell, through `HTTPS_PROXY` if set (an SSM or SSH tunnel, say), or `--kube-proxy`. For EKS, `--context` takes the cluster name alone |
+| From inside the cluster | Starts a pod from the delegate image and reruns the network checks from it, so you test the cluster's egress, not your laptop's. An image pull that fails is classified: tag missing, auth, or network. A pod the cluster refuses to create is too: Binary Authorization, Gatekeeper / Policy Controller, Kyverno, Pod Security, a quota or LimitRange, RBAC. Those leave the delegate with no pods at all while `helm install` says "deployed". If every node is tainted, it names the taints to tolerate (`--toleration`, `--node-selector`). A proxy on localhost isn't passed to the pod, which can't reach it (`--pod-proxy` for the cluster's own) |
 | Container runtime (`-t docker`) | Docker access, the daemon's own proxy, CPU, memory and disk |
 | `--check host[:port]` | Anything else the delegate needs: your Git server, artifact repos, cloud APIs |
 
@@ -70,6 +70,14 @@ bash harness-delegate-preflight.sh -a <account ID> -t k8s --image registry.corp.
 
 # A NetworkPolicy only allows egress for pods with a certain label
 bash harness-delegate-preflight.sh -a <account ID> -t k8s --pod-label app.kubernetes.io/name=harness-delegate-ng
+
+# EKS, API server through an SSM tunnel on localhost:8213, every node tainted CriticalAddonsOnly
+bash harness-delegate-preflight.sh -a <account ID> -t k8s --context my-eks-cluster \
+  --kube-proxy http://localhost:8213 --toleration CriticalAddonsOnly:NoSchedule
+
+# The cluster's pods go out through a different proxy than this machine
+bash harness-delegate-preflight.sh -a <account ID> -t k8s --proxy http://localhost:3128 \
+  --pod-proxy http://proxy.corp:3128
 ```
 
 `--help` lists every option. With no options it asks for the account and the target.
@@ -149,9 +157,10 @@ tests/vm-scenarios.sh proxy mitm         # some
 It rewrites the VM's firewall, clock, CA store and Docker config, and puts them back after
 each scenario. Don't run it on a machine you care about.
 
-`tests/k8s-scenarios.sh` does the same for Helm mode, in a scratch namespace (`hdpf-test`)
-that it deletes at the end. It needs a cluster that enforces NetworkPolicies (Rancher
-Desktop and k3s do), and checks after every scenario that nothing was left behind:
+`tests/k8s-scenarios.sh` does the same for Kubernetes, mostly in Helm mode, in a scratch
+namespace (`hdpf-test`) that it deletes at the end. It needs a cluster that enforces
+NetworkPolicies (Rancher Desktop and k3s do), and checks after every scenario that nothing
+was left behind:
 
 | Scenario | Simulates |
 |---|---|
@@ -161,6 +170,9 @@ Desktop and k3s do), and checks after every scenario that nothing was left behin
 | `ca` | `delegateCustomCa` naming a secret that doesn't exist, then one that does |
 | `netpol` | Egress denied in the namespace, then allowed only for the delegate's labels |
 | `admission` | A ResourceQuota too small for the delegate, then (if the cluster runs Gatekeeper) an allowed-registries constraint |
+| `tunnel` | An API server reachable only through a proxy on localhost, as with an SSM tunnel to EKS: from `HTTPS_PROXY`, from `--kube-proxy`, and neither. Also an EKS-style context matched by its name, and an ambiguous one. Needs python3 |
+| `pod_proxy` | `--pod-proxy` with a proxy pods can't reach when they get out without one, and `--pod-proxy none` |
+| `taint` | Every node tainted: no toleration, `--toleration` with and without a value, and a `--node-selector` no node matches. Removes the taint at the end |
 
 ```bash
 export ACCOUNT=<account ID> URL=<its Harness URL>
