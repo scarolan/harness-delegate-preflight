@@ -18,7 +18,7 @@ and changes nothing, apart from a short-lived probe pod in Kubernetes (with Helm
 also the ConfigMaps and Secrets it needs), which it deletes.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/scarolan/harness-delegate-preflight/v1.0.2/harness-delegate-preflight.sh
+curl -fsSLO https://raw.githubusercontent.com/scarolan/harness-delegate-preflight/v1.1.0/harness-delegate-preflight.sh
 bash harness-delegate-preflight.sh
 ```
 
@@ -26,10 +26,10 @@ With no options it asks for your account ID (or the Harness URL from your browse
 where the delegate will run. To check the download first, compare its SHA-256:
 
 ```bash
-echo "d63707eb2142a413c755ba82c0d98e7022f6698717aa96916d5405175c493520  harness-delegate-preflight.sh" | shasum -a 256 -c   # or sha256sum -c
+echo "2131bd1ac36a74e1625b875de9b6031853aef47dcdf1e6fc37f683b90cfff2e0  harness-delegate-preflight.sh" | shasum -a 256 -c   # or sha256sum -c
 ```
 
-The script and its checksum are also on the [v1.0.2 release](https://github.com/scarolan/harness-delegate-preflight/releases/tag/v1.0.2).
+The script and its checksum are also on the [v1.1.0 release](https://github.com/scarolan/harness-delegate-preflight/releases/tag/v1.1.0).
 
 > **Also installing the Harness GitOps agent?** A second script, `harness-gitops-agent-preflight.sh`,
 > checks the cluster and network for the GitOps agent and its Argo CD. See
