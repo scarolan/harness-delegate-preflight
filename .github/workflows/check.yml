@@ -1,0 +1,24 @@
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The scripts' copies of lib/common.sh are current
+        run: ./build.sh --check
+      - name: Syntax
+        run: for f in harness-*.sh lib/common.sh build.sh tests/*.sh; do bash -n "$f"; done
+      - name: shellcheck (errors only)
+        run: shellcheck -s bash -S error harness-*.sh lib/common.sh build.sh
+      - name: Offline tests
+        run: |
+          bash tests/create-fail.sh
+          bash tests/gitops-redact.sh
