@@ -30,7 +30,7 @@ SAAS_MANAGERS="https://app.harness.io https://app.harness.io/gratis https://app3
 # ---------------------------------------------------------------------------------------
 URL=""; ACCOUNT_ID=""; NAMESPACE="harness-gitops"; KCONTEXT=""; AS_USER=""
 IN_CLUSTER="auto"; IMAGES_CLI=""; IMAGE_PULL_SECRET=""; POD_LABELS=""; POD_TIMEOUT=300
-PROXY_OPT=""; NOPROXY_OPT=""; DIRECT_ONLY=0; EXTRA_CHECKS=""; REPORT=""; NO_REPORT=0
+PROXY_OPT=""; NOPROXY_OPT=""; KUBE_PROXY_OPT=""; POD_PROXY_OPT=""; TOLERATIONS=""; NODE_SELECTORS=""; DIRECT_ONLY=0; EXTRA_CHECKS=""; REPORT=""; NO_REPORT=0
 T=8; COLOR="auto"; SYMBOLS="auto"; INTERACTIVE="auto"; IN_POD=0; VERBOSE=0
 WRONG_CLUSTER=""; NAMESPACED=0; HA=0; GIT_URLS=""; GIT_HOSTS=""; GIT_SSH=0; GIT_USER=""; GIT_TOKEN_ENV=""
 HELM_SETS=(); HELM_CHART=""; HELM_CHART_VERSION=""; PROBE_IMAGES=""; PROBE_IMAGE_OPT=""
@@ -45,7 +45,10 @@ Usage: harness-gitops-agent-preflight.sh [options]
 Where is the agent going?
   -n, --namespace NS      Namespace for the agent [harness-gitops]. It must exist: the
                           install doesn't create it
-      --context CTX       kubectl context [the current one]
+      --context CTX       kubectl context [the current one]. For EKS, the cluster name alone
+                          works: it matches arn:aws:eks:...:cluster/NAME
+      --as USER           Run the kubectl checks as this user, to test the permissions of
+                          the account that will install the agent
       --namespaced        The agent is installed with the "Namespaced" option, so skip the
                           checks for cluster-wide permissions and CRDs
       --ha                You will install in High Availability mode (more CPU and memory)
@@ -54,6 +57,11 @@ Where is the agent going?
       --pod-label K=V     Extra label on the probe pod (repeat), to match a NetworkPolicy
       --probe-image IMAGE Image for the probe pod, if the agent image has no bash or curl
       --image-pull-secret NAME   Pull secret for the probe pod, if you mirror the images
+      --toleration KEY[=VALUE]:EFFECT   Toleration for the probe pod (repeat), e.g.
+                          CriticalAddonsOnly:NoSchedule when every node is tainted
+      --node-selector K=V Node label the probe pod must run on (repeat)
+      --pod-proxy URL     Proxy for the probe pod, if the cluster's differs from --proxy, or
+                          none. A proxy on localhost isn't passed in: the pod can't reach it
 
 Your Harness account (optional; with it, the check says if the account is found)
   -a, --account-id ID     Your account ID
@@ -82,6 +90,8 @@ Network
       --proxy URL         Proxy to test: http://host:port or http://user:pass@host:port.
                           Default: HTTPS_PROXY from your shell
       --no-proxy LIST     Hosts that bypass the proxy [NO_PROXY from your shell]
+      --kube-proxy URL    Proxy for kubectl to reach the API server [HTTPS_PROXY from your
+                          shell, as kubectl uses it], e.g. an SSM or SSH tunnel on localhost
       --direct            Ignore proxy settings in the environment
       --check HOST[:PORT] Also test another host the agent will need (repeat)
       --timeout SECS      Timeout for each network check [8]
@@ -125,6 +135,10 @@ while [ $# -gt 0 ]; do
     --image-pull-secret) getval "$@"; IMAGE_PULL_SECRET=$OPTVAL ;;
     --pod-label) getval "$@"; POD_LABELS="$POD_LABELS $OPTVAL" ;;
     --pod-timeout) getval "$@"; POD_TIMEOUT=$OPTVAL ;;
+    --toleration) getval "$@"; TOLERATIONS="$TOLERATIONS $OPTVAL" ;;
+    --node-selector) getval "$@"; NODE_SELECTORS="$NODE_SELECTORS $OPTVAL" ;;
+    --pod-proxy) getval "$@"; POD_PROXY_OPT=$OPTVAL ;;
+    --kube-proxy) getval "$@"; KUBE_PROXY_OPT=$OPTVAL ;;
     --chart) getval "$@"; HELM_CHART=$OPTVAL ;;
     --chart-version) getval "$@"; HELM_CHART_VERSION=$OPTVAL ;;
     --set) getval "$@"; HELM_SETS+=("$OPTVAL") ;;
@@ -156,6 +170,12 @@ done
 PROBE_ID=$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom 2>/dev/null | head -c 5); PROBE_ID=${PROBE_ID:-probe}
 case $T in ''|*[!0-9]*) usage_err "--timeout must be a number of seconds" ;; esac
 case $POD_TIMEOUT in ''|*[!0-9]*) usage_err "--pod-timeout must be a number of seconds" ;; esac
+for o in $TOLERATIONS; do
+  case $o in *:NoSchedule|*:PreferNoSchedule|*:NoExecute) ;;
+    *) usage_err "--toleration must be KEY[=VALUE]:EFFECT, with EFFECT NoSchedule, PreferNoSchedule or NoExecute" ;; esac
+  case ${o%:*} in ''|=*) usage_err "--toleration needs a key: $o" ;; esac
+done
+for o in $NODE_SELECTORS; do case $o in ?*=*) ;; *) usage_err "--node-selector must be KEY=VALUE" ;; esac; done
 if [ -n "$GIT_TOKEN_ENV" ]; then
   case $GIT_TOKEN_ENV in *[!A-Za-z0-9_]*|'') usage_err "--git-token-env takes the NAME of an environment variable, not the token" ;; esac
   [ -n "$(eval "printf '%s' \"\${$GIT_TOKEN_ENV:-}\"")" ] || usage_err "the environment variable $GIT_TOKEN_ENV is empty or not set"
@@ -204,7 +224,7 @@ strip_ansi() { sed "s/${ESC}\[[0-9;]*[A-Za-z]//g"; }
 # Hide credentials in URLs: https://user:TOKEN@host -> https://user:****@host, and a token
 # used as the user name (https://ghp_xxxx@host, 20+ characters) -> https://****@host
 redact_urls() {
-  sed -E 's#(https?://)([^/@:[:space:]]+):[^/@[:space:]]+@#\1\2:****@#g; s#(https?://)[^/@:[:space:]]{20,}@#\1****@#g'
+  sed -E 's#([A-Za-z][A-Za-z0-9+.-]*://)([^/@:[:space:]]+):[^/@[:space:]]+@#\1\2:****@#g; s#([A-Za-z][A-Za-z0-9+.-]*://)[^/@:[:space:]]{20,}@#\1****@#g'
 }
 safe_url() { printf '%s' "$1" | redact_urls; }
 
@@ -313,7 +333,7 @@ chmod 700 "$WORK"
 cleanup() {
   spin_stop
   if [ -n "$POD" ]; then
-    "${KUBECTL[@]}" delete pod "$POD" -n "$NAMESPACE" --grace-period=0 --wait=false >/dev/null 2>&1
+    kctl delete pod "$POD" -n "${POD_NS:-$NAMESPACE}" --grace-period=0 --wait=false >/dev/null 2>&1
     POD=""
   fi
   rm -rf "$WORK"
@@ -339,6 +359,8 @@ with_timeout() {
 # Helpers: URLs, proxies, DNS, TCP, HTTP
 # ---------------------------------------------------------------------------------------
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+# A host that means "this machine": a proxy there is out of a pod's reach
+is_local_host() { case $(lower "$1") in localhost|localhost.*|127.*|::1|\[::1\]|0.0.0.0) return 0 ;; esac; return 1; }
 
 # parse_manager_url URL: sets MGR_BASE, MGR_HOST, MGR_PORT, MGR_SCHEME; may set ACCOUNT_ID
 parse_manager_url() {
@@ -394,6 +416,7 @@ in_no_proxy() {
 cfg_quote() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 
 # Curl reads its proxy from a config file (mode 600), so a proxy password never shows in ps.
+# kubectl and helm get it from exported variables in a subshell, not from the command line.
 write_curl_configs() {
   umask 077
   {
@@ -677,7 +700,7 @@ section_proxy() {
   PROXY_URL=""; NOPROXY_LIST=""
   if [ "$DIRECT_ONLY" = 1 ]; then src=""
   elif [ -n "$PROXY_OPT" ]; then PROXY_URL=$PROXY_OPT; src="--proxy"
-  elif [ -n "${HGPF_FWD_PROXY:-}" ]; then PROXY_URL=$HGPF_FWD_PROXY; src="forwarded from the workstation"
+  elif [ -n "${HGPF_FWD_PROXY:-}" ]; then PROXY_URL=$HGPF_FWD_PROXY; src="the machine that started this pod"
   elif [ -n "${https_proxy:-}" ]; then PROXY_URL=$https_proxy; src="https_proxy"
   elif [ -n "${HTTPS_PROXY:-}" ]; then PROXY_URL=$HTTPS_PROXY; src="HTTPS_PROXY"
   elif [ -n "${all_proxy:-}${ALL_PROXY:-}" ]; then PROXY_URL=${all_proxy:-$ALL_PROXY}; src="ALL_PROXY"
@@ -686,6 +709,22 @@ section_proxy() {
   if [ -n "$NOPROXY_OPT" ]; then NOPROXY_LIST=$NOPROXY_OPT
   elif [ -n "${HGPF_FWD_NOPROXY:-}" ]; then NOPROXY_LIST=$HGPF_FWD_NOPROXY
   else NOPROXY_LIST=${NO_PROXY:-${no_proxy:-}}; fi
+  # kubectl keeps reaching the API server the way it does in this shell: through its proxy
+  # settings (often an SSM or SSH tunnel on localhost), or --kube-proxy.
+  KUBE_ENV=(); KUBE_PROXY_SHOW=""
+  local v
+  if [ -n "$KUBE_PROXY_OPT" ]; then
+    KUBE_ENV=("HTTPS_PROXY=$KUBE_PROXY_OPT" "https_proxy=$KUBE_PROXY_OPT")
+    [ -n "${NO_PROXY:-${no_proxy:-}}" ] && KUBE_ENV[${#KUBE_ENV[@]}]="NO_PROXY=${NO_PROXY:-$no_proxy}"
+    KUBE_PROXY_SHOW="$(safe_url "$KUBE_PROXY_OPT") (--kube-proxy)"
+  else
+    for v in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy NO_PROXY no_proxy; do
+      [ -n "${!v:-}" ] && KUBE_ENV[${#KUBE_ENV[@]}]="$v=${!v}"
+    done
+    for v in HTTPS_PROXY https_proxy; do
+      [ -n "${!v:-}" ] && { KUBE_PROXY_SHOW="$(safe_url "${!v}") ($v from your shell)"; break; }
+    done
+  fi
   # From here on curl gets its proxy only from our config files.
   unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy NO_PROXY no_proxy
 
@@ -710,7 +749,9 @@ section_proxy() {
   fi
   if [ "$OS" = Darwin ] && [ "$IN_POD" = 0 ] && have scutil; then
     local sc; sc=$(scutil --proxy 2>/dev/null)
-    if printf '%s' "$sc" | grep -q 'ProxyAutoConfigEnable : 1'; then
+    if printf '%s' "$sc" | grep -q 'ProxyAutoConfigEnable : 1' && [ -n "$PROXY_OPT" ]; then
+      info "macOS proxy" "System Settings uses a PAC file; testing --proxy instead"
+    elif printf '%s' "$sc" | grep -q 'ProxyAutoConfigEnable : 1'; then
       warn "macOS proxy" "a PAC file is set in System Settings" \
         "The agent can't use a PAC file. Ask your network team for the explicit proxy host and port, and test it with --proxy."
     elif printf '%s' "$sc" | grep -q 'HTTPSEnable : 1' && [ -z "$PROXY_URL" ]; then
@@ -1012,8 +1053,13 @@ prepare_images() {
     args+=(--set agent.name=preflight --set "harness.identity.accountIdentifier=${ACCOUNT_ID:-preflightaccount}"
            --set harness.identity.agentIdentifier=preflight)
     for a in "${HELM_SETS[@]}"; do args+=(--set "$a"); done
+    # The shell's proxy variables are unset by now, so give helm the proxy under test
     spin_start "Rendering the GitOps chart with helm template"
-    if with_timeout 60 helm "${args[@]}" > "$WORK/render.yaml" 2> "$WORK/render.err"; then
+    if ( if [ -n "$PROXY_URL" ]; then
+           export HTTPS_PROXY="$PROXY_URL" https_proxy="$PROXY_URL"
+           [ -n "$NOPROXY_LIST" ] && export NO_PROXY="$NOPROXY_LIST" no_proxy="$NOPROXY_LIST"
+         fi
+         with_timeout 60 helm "${args[@]}" ) > "$WORK/render.yaml" 2> "$WORK/render.err"; then
       IMAGES=$(grep -E '^[[:space:]]*-?[[:space:]]*image:[[:space:]]' "$WORK/render.yaml" | sed 's/.*image:[[:space:]]*//; s/["'"'"']//g; s/[[:space:]]*$//' | sort -u | paste -sd ' ' -)
       CHART_LABEL=$(grep -o 'helm.sh/chart: *[^ ]*' "$WORK/render.yaml" | head -1 | sed 's/.*: *//; s/"//g')
       CHART_NETPOLS=$(grep -c '^kind: NetworkPolicy' "$WORK/render.yaml")
@@ -1170,7 +1216,10 @@ section_extra() {
   done
 }
 
-k() { with_timeout 25 "${KUBECTL[@]}" --request-timeout=15s "$@"; }
+# kubectl with the proxy captured before the script unset it (exported, so it stays out of ps)
+kenv() { [ "${#KUBE_ENV[@]}" -gt 0 ] && export "${KUBE_ENV[@]}"; return 0; }
+kctl() { ( kenv; exec "${KUBECTL[@]}" "$@" ); }
+k() { ( kenv; with_timeout 25 "${KUBECTL[@]}" --request-timeout=15s "$@" ); }
 
 to_mib() {   # Kubernetes quantity to MiB
   awk -v q="$1" 'BEGIN{
@@ -1197,17 +1246,44 @@ section_k8s() {
     fail "kubectl" "not installed" "Install kubectl and point it at the cluster: https://kubernetes.io/docs/tasks/tools/"
     return 1
   fi
-  [ -n "$KCONTEXT" ] && KUBECTL=(kubectl --context "$KCONTEXT")
+  KUBECTL=(kubectl)
+  local ctx server ver outp cnote=""
+  if [ -n "$KCONTEXT" ]; then
+    # EKS names contexts by ARN (arn:aws:eks:REGION:ACCOUNT:cluster/NAME): take NAME when it's unique
+    local all m close
+    all=$(kubectl config get-contexts -o name 2>/dev/null)
+    if ! printf '%s\n' "$all" | grep -qxF -- "$KCONTEXT"; then
+      m=$(printf '%s\n' "$all" | awk -v n="/$KCONTEXT" 'length($0) > length(n) && substr($0, length($0) - length(n) + 1) == n')
+      if [ -n "$m" ] && [ "$(printf '%s\n' "$m" | wc -l | tr -d ' ')" = 1 ]; then
+        cnote=", matched from --context $KCONTEXT"; KCONTEXT=$m
+      else
+        close=${m:-$(printf '%s\n' "$all" | grep -iF -- "$KCONTEXT")}
+        if [ -n "$close" ]; then
+          fail "kubectl context" "no context named $KCONTEXT" "Did you mean one of these? Pass it to --context:
+$(printf '%s\n' "$close" | head -8 | sed 's/^/  /')"
+        else
+          fail "kubectl context" "no context named $KCONTEXT" "Your contexts (kubectl config get-contexts):
+$(printf '%s\n' "$all" | head -8 | sed 's/^/  /')"
+        fi
+        return 1
+      fi
+    fi
+    KUBECTL+=(--context "$KCONTEXT")
+  fi
   [ -n "$AS_USER" ] && KUBECTL+=(--as "$AS_USER")
-  local ctx server ver outp
-  ctx=$("${KUBECTL[@]}" config current-context 2>/dev/null); [ -n "$KCONTEXT" ] && ctx=$KCONTEXT
+  ctx=$(kctl config current-context 2>/dev/null); [ -n "$KCONTEXT" ] && ctx=$KCONTEXT
   if [ -z "$ctx" ]; then fail "kubectl context" "none set" "Pick the cluster: kubectl config use-context <name>, or pass --context."; return 1; fi
-  server=$("${KUBECTL[@]}" config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null)
-  info "Context" "$ctx ($server)"
+  server=$(kctl config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null)
+  info "Context" "$ctx ($server$cnote)"
+  [ -n "$KUBE_PROXY_SHOW" ] && info "kubectl proxy" "$KUBE_PROXY_SHOW"
   spin_start "Contacting the API server"
   outp=$(k get --raw /version 2>&1)
   if [ $? != 0 ]; then
-    fail "API server" "$(printf '%s' "$outp" | tail -1 | cut -c1-140)" "kubectl can't reach the cluster. Check your VPN, kubeconfig and credentials."
+    local kfix="kubectl can't reach the cluster. Check your VPN, kubeconfig and credentials."
+    if [ -n "$KUBE_PROXY_SHOW" ]; then kfix="$kfix kubectl went through $KUBE_PROXY_SHOW: check that it's up."
+    else kfix="$kfix If the API server is only reachable through a tunnel or proxy (an SSM bastion, say),
+pass it: --kube-proxy http://localhost:PORT"; fi
+    fail "API server" "$(printf '%s' "$outp" | tail -1 | cut -c1-140)" "$kfix"
     return 1
   fi
   ver=$(printf '%s' "$outp" | grep -o '"gitVersion": *"[^"]*"' | cut -d'"' -f4)
@@ -1456,6 +1532,17 @@ section_in_cluster() {
   local labels="app.kubernetes.io/name=hgpf-probe" l
   for l in $POD_LABELS; do labels="$labels,$l"; done
   local ips=""; [ -n "$IMAGE_PULL_SECRET" ] && ips=",\"imagePullSecrets\":[{\"name\":\"$IMAGE_PULL_SECRET\"}]"
+  # --toleration KEY[=VALUE]:EFFECT and --node-selector K=V, so the probe lands where the agent will
+  local o tk tv tj="" nj=""
+  for o in $TOLERATIONS; do
+    tk=${o%:*}; tv=""
+    case $tk in *=*) tv=${tk#*=}; tk=${tk%%=*} ;; esac
+    if [ -n "$tv" ]; then tj="$tj,{\"key\":\"$tk\",\"operator\":\"Equal\",\"value\":\"$tv\",\"effect\":\"${o##*:}\"}"
+    else tj="$tj,{\"key\":\"$tk\",\"operator\":\"Exists\",\"effect\":\"${o##*:}\"}"; fi
+  done
+  for o in $NODE_SELECTORS; do nj="$nj,\"${o%%=*}\":\"${o#*=}\""; done
+  [ -n "$tj" ] && ips="$ips,\"tolerations\":[${tj#,}]"
+  [ -n "$nj" ] && ips="$ips,\"nodeSelector\":{${nj#,}}"
   local overrides="{\"apiVersion\":\"v1\",\"spec\":{\"terminationGracePeriodSeconds\":0,\"automountServiceAccountToken\":false${ips},\"containers\":[{\"name\":\"$name\",\"image\":\"$image\",\"command\":[\"sleep\",\"900\"],\"resources\":{\"requests\":{\"cpu\":\"50m\",\"memory\":\"128Mi\"},\"limits\":{\"memory\":\"512Mi\"}}}]}}"
   local outp
   info "Probe pod" "$ns/$name, image $image (deleted when done)"
@@ -1463,7 +1550,7 @@ section_in_cluster() {
     create_fail "$outp" "$ns" "$image"
     return
   fi
-  POD=$name; NAMESPACE_SAVED=$NAMESPACE; NAMESPACE=$ns   # cleanup() deletes $POD in $NAMESPACE
+  POD=$name; POD_NS=$ns   # cleanup() deletes $POD in $POD_NS
   local t0 now st phase reason msg sreason smsg ready waited
   t0=$(date +%s)
   while :; do
@@ -1511,7 +1598,22 @@ $fix"
         fail "Probe pod" "$reason: $(printf '%s' "$msg" | cut -c1-160)" ""; return ;;
     esac
     if [ "$sreason" = Unschedulable ] && [ "$waited" -gt 20 ]; then
-      fail "Probe pod" "can't be scheduled: $(printf '%s' "$smsg" | cut -c1-200)" "The agent (1 CPU, 2 GB) won't schedule either. Check node capacity, taints and quotas."
+      local sfix="The agent and Argo CD won't schedule either. Check node capacity, taints and quotas."
+      # A selector miss can also name tainted control-plane nodes. Give the selector advice first
+      local skey=$smsg
+      [ -n "$NODE_SELECTORS" ] && case $smsg in *"node affinity/selector"*) skey="node affinity/selector" ;; esac
+      case $skey in
+        *"untolerated taint"*)
+          local taints
+          taints=$(k get nodes -o jsonpath='{range .items[*]}{range .spec.taints[*]}{.key}{"="}{.value}{":"}{.effect}{"\n"}{end}{end}' 2>/dev/null \
+            | sed 's/=:/:/' | grep -v '^node\.kubernetes\.io/' | sort -u | head -5)
+          sfix="The nodes have taints the probe doesn't tolerate. If the agent will tolerate them (Helm: global.tolerations),
+rerun with the same: $(printf '%s\n' "${taints:-KEY[=VALUE]:EFFECT}" | sed 's/^/--toleration /' | paste -sd ' ' -)" ;;
+        *"node affinity/selector"*)
+          sfix="No node has the labels --node-selector asks for${NODE_SELECTORS:+ ($(echo $NODE_SELECTORS))}.
+Compare with: kubectl get nodes --show-labels" ;;
+      esac
+      fail "Probe pod" "can't be scheduled: $(printf '%s' "$smsg" | cut -c1-200)" "$sfix"
       return
     fi
     case $phase in Failed|Succeeded) fail "Probe pod" "exited ($phase) before the checks ran" "The image needs sleep."; return ;; esac
@@ -1532,23 +1634,32 @@ $fix"
   if ! k exec -n "$ns" "$POD" -c "$POD_CONTAINER" -- sh -c 'command -v bash >/dev/null && command -v curl >/dev/null' >/dev/null 2>&1; then
     warn "Probe pod" "the image has no bash or curl, so the network checks can't run in the pod" \
       "Rerun with --probe-image <an image with bash and curl>, for example a mirrored curl image your cluster can pull."
-    "${KUBECTL[@]}" delete pod "$POD" -n "$ns" --grace-period=0 --wait=false >/dev/null 2>&1
-    POD=""; NAMESPACE=${NAMESPACE_SAVED:-$NAMESPACE}
+    kctl delete pod "$POD" -n "$ns" --grace-period=0 --wait=false >/dev/null 2>&1
+    POD=""
     return
   fi
   # The VPC CNI and similar plugins take a few seconds to apply NetworkPolicies to a new pod
   sleep 20
 
   # Stream this script into the pod and run the network checks there
-  local fwd="" a
-  [ -n "$PROXY_URL" ] && fwd="HGPF_FWD_PROXY=$(printf '%q' "$PROXY_URL")"
+  local fwd="" a podpx=""
+  # A proxy on this machine (an SSM or SSH tunnel on localhost) isn't passed in: the pod can't reach it
+  POD_PX_SET=1
+  if [ -n "$POD_PROXY_OPT" ]; then
+    [ "$POD_PROXY_OPT" != none ] && podpx=$POD_PROXY_OPT
+    info "Probe pod proxy" "$([ -n "$podpx" ] && safe_url "$podpx" || printf none) (--pod-proxy)"
+  elif [ -n "$PROXY_URL" ] && is_local_host "$PX_HOST"; then
+    info "Probe pod proxy" "none: $PX_HOST is this machine, which the pod can't reach. Testing the pod's own way out (--pod-proxy URL if the cluster has a proxy)"
+  else podpx=$PROXY_URL; fi
+  POD_PX_URL=$podpx
+  [ -n "$podpx" ] && fwd="HGPF_FWD_PROXY=$(printf '%q' "$podpx")"
   [ -n "$NOPROXY_LIST" ] && fwd="$fwd
 HGPF_FWD_NOPROXY=$(printf '%q' "$NOPROXY_LIST")"
   [ -n "$GIT_URLS" ] && fwd="$fwd
 HGPF_GIT_READ=1"
   local args="--in-pod --color $COLOR --symbols $SYMBOLS --timeout $T --url ${WRONG_CLUSTER:-$MGR_BASE} --probe-images $(printf '%s' "$IMAGES" | tr ' ' ',')"
   [ -n "$ACCOUNT_ID" ] && args="$args --account-id $ACCOUNT_ID"
-  [ "$DIRECT_ONLY" = 1 ] && args="$args --direct"
+  [ "$DIRECT_ONLY" = 1 ] && [ -z "$podpx" ] && args="$args --direct"
   [ "$VERBOSE" = 1 ] && args="$args --verbose"
   [ "$GIT_SSH" = 1 ] && args="$args --git-ssh"
   for a in $GIT_HOSTS; do args="$args --git-host $a"; done
@@ -1556,7 +1667,7 @@ HGPF_GIT_READ=1"
   : > "$WORK/pod-records"
   spin_start "Running the checks in the pod"
   # shellcheck disable=SC2086
-  { printf '%s\n' "$fwd"; cat "$script"; } | "${KUBECTL[@]}" exec -i -n "$ns" "$POD" -c "$POD_CONTAINER" -- bash -s -- $args 2>&1 | {
+  { printf '%s\n' "$fwd"; cat "$script"; } | kctl exec -i -n "$ns" "$POD" -c "$POD_CONTAINER" -- bash -s -- $args 2>&1 | {
     first=1
     while IFS= read -r line; do
       [ "$first" = 1 ] && { spin_stop; first=0; }
@@ -1594,7 +1705,7 @@ HGPF_GIT_READ=1"
     out ""
     if [ "${POD_PROXY_FAILED:-0}" = 1 ]; then
       out "  ${C_YEL}${S_WARN}${C_R} ${C_B}The proxy doesn't get pods out of the cluster.${C_R}"
-      hint "Pods must reach $PX_HOST:$PX_PORT (a NetworkPolicy or the nodes' firewall may block it), and the proxy must allow the hosts above."
+      hint "Pods must reach $(safe_url "$POD_PX_URL") (a NetworkPolicy or the nodes' firewall may block it), and the proxy must allow the hosts above."
     else
       out "  ${C_YEL}${S_WARN}${C_R} ${C_B}This machine reaches Harness, but pods in the cluster can't.${C_R}"
       if [ -n "${NETPOLS:-}" ]; then
@@ -1615,8 +1726,8 @@ node-level proxy that this machine doesn't use. $(cloud_hint 443)"
       fi
     fi
   fi
-  "${KUBECTL[@]}" delete pod "$POD" -n "$ns" --grace-period=0 --wait=false >/dev/null 2>&1
-  POD=""; NAMESPACE=${NAMESPACE_SAVED:-$NAMESPACE}
+  kctl delete pod "$POD" -n "$ns" --grace-period=0 --wait=false >/dev/null 2>&1
+  POD=""
 }
 
 # ---------------------------------------------------------------------------------------
@@ -1685,17 +1796,42 @@ fi
 # The install command, with the settings this network needs
 out ""
 out "  ${C_B}Install settings for this network${C_R}"
+# The agent needs the proxy the probe pod used, not a tunnel on this machine
+SUM_PROXY=$PROXY_URL; LOCAL_PX=""
+[ -n "$PROXY_URL" ] && is_local_host "$PX_HOST" && LOCAL_PX=$PX_HOST
+if [ "${POD_PX_SET:-0}" = 1 ]; then SUM_PROXY=$POD_PX_URL
+elif [ "$POD_PROXY_OPT" = none ]; then SUM_PROXY=""
+elif [ -n "$POD_PROXY_OPT" ]; then SUM_PROXY=$POD_PROXY_OPT
+elif [ -n "$LOCAL_PX" ]; then SUM_PROXY=""; fi
+[ -n "$SUM_PROXY" ] && [ "$SUM_PROXY" != "$PROXY_URL" ] && parse_proxy "$SUM_PROXY"
+[ -n "$LOCAL_PX" ] && [ -z "$SUM_PROXY" ] && \
+  out "    ${C_D}No proxy below: $LOCAL_PX is this machine. If the cluster's pods need a proxy, give it with --pod-proxy.${C_R}"
 out "    ${C_D}helm repo add harness-gitops $GITOPS_CHART_REPO${C_R}"
 out "    ${C_D}helm install <agent-name> harness-gitops/$GITOPS_CHART --namespace $NAMESPACE -f <values.yaml from the Harness wizard> \\${C_R}"
 [ "${SKIP_CRDS:-0}" = 1 ] && out "      --set argo-cd.crds.install=false \\"
-if [ -n "$PROXY_URL" ] && [ "${DIRECT_OK:-0}" != 1 ]; then
+if [ -n "$SUM_PROXY" ] && [ "${DIRECT_OK:-0}" != 1 ]; then
   pxs="$PX_SCHEME://${PX_USER:+<user>:<password>@}$PX_HOST:$PX_PORT"
   out "      --set agent.proxy.enabled=true --set agent.proxy.httpProxy=$pxs --set agent.proxy.httpsProxy=$pxs \\"
 fi
 [ -n "$INTERCEPT_SEEN" ] && out "      --set agent.existingSecrets.caBundle=harness-agent-ca \\"
+# The probe's placement, so the agent and Argo CD land where the probe did. global.* reaches the
+# agent and every Argo CD pod. Quoted: zsh globs [ ]. --set-string keeps "true" a string.
+_i=0
+for _o in $TOLERATIONS; do
+  _kv=${_o%:*}; _t="global.tolerations[$_i]"
+  case $_kv in
+    *=*) _s="$_t.key=${_kv%%=*},$_t.operator=Equal,$_t.value=${_kv#*=}" ;;
+    *) _s="$_t.key=$_kv,$_t.operator=Exists" ;;
+  esac
+  out "      --set-string '$_s,$_t.effect=${_o##*:}' \\"; _i=$((_i + 1))
+done
+for _o in $NODE_SELECTORS; do
+  out "      --set-string 'global.nodeSelector.$(printf '%s' "${_o%%=*}" | sed 's/\./\\./g')=${_o#*=}' \\"
+done
 out "      --wait"
 [ -n "$INTERCEPT_SEEN" ] && out "    ${C_D}First: kubectl create secret generic harness-agent-ca -n $NAMESPACE --from-file=ca.bundle=<root CA, PEM>${C_R}"
 [ "$NAMESPACED" = 1 ] && out "    ${C_D}Choose \"Namespaced\" in the wizard before you copy the values.${C_R}"
+[ -n "$TOLERATIONS$NODE_SELECTORS" ] && out "    ${C_D}The upgrader CronJob takes no tolerations or nodeSelector (chart 1.3.0), so it may not schedule.${C_R}"
 
 if [ -n "${REPORT_OPEN:-}" ]; then
   # The report gets every hint in full
