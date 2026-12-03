@@ -109,7 +109,8 @@ it and never reads it.
 
 Every run saves a plain-text copy to `./harness-gitops-agent-preflight-<time>.txt`. Use
 `--report FILE` to choose the name and `--no-report` for none. Proxy passwords and Git tokens
-are masked on screen and in the report. Nothing is sent anywhere. Send the report to Harness
+are masked on screen and in the report, including a token written into a `--git-url`
+(`https://user:TOKEN@host/...`), though `--git-token-env` is the better way to pass one. Nothing is sent anywhere. Send the report to Harness
 Support if you need help.
 
 ## Exit status
@@ -143,3 +144,6 @@ CONTEXT=<kube context> tests/gitops-k8s-scenarios.sh            # all of them
 CONTEXT=<kube context> tests/gitops-k8s-scenarios.sh netpol     # some
 GIT_URL=<a public repo> CONTEXT=<kube context> tests/gitops-k8s-scenarios.sh baseline
 ```
+
+`tests/gitops-redact.sh` needs no cluster or network. It checks that tokens in URLs are
+hidden before anything reaches the screen or the report.

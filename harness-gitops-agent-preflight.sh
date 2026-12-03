@@ -201,11 +201,26 @@ SPIN_PID=""; SECTION=""; POD=""; KUBECTL=(kubectl)
 strip_ansi() { sed "s/${ESC}\[[0-9;]*[A-Za-z]//g"; }
 
 # out LINE: to the terminal, and without colour to the report
-out() {
-  printf '%s\n' "$1"
-  if [ -n "${REPORT_OPEN:-}" ]; then printf '%s\n' "$1" | strip_ansi >&3; fi
+# Hide credentials in URLs: https://user:TOKEN@host -> https://user:****@host, and a token
+# used as the user name (https://ghp_xxxx@host, 20+ characters) -> https://****@host
+redact_urls() {
+  sed -E 's#(https?://)([^/@:[:space:]]+):[^/@[:space:]]+@#\1\2:****@#g; s#(https?://)[^/@:[:space:]]{20,}@#\1****@#g'
 }
-rep() { [ -n "${REPORT_OPEN:-}" ] && printf '%s\n' "$1" >&3; return 0; }   # report only
+safe_url() { printf '%s' "$1" | redact_urls; }
+
+# Everything on screen and in the report goes through out() or rep(), so a token in a
+# --git-url (or in git's own error output) never reaches either
+out() {
+  local l=$1
+  case $l in *://*@*) l=$(printf '%s' "$l" | redact_urls) ;; esac
+  printf '%s\n' "$l"
+  if [ -n "${REPORT_OPEN:-}" ]; then printf '%s\n' "$l" | strip_ansi >&3; fi
+}
+rep() {   # report only
+  local l=$1
+  case $l in *://*@*) l=$(printf '%s' "$l" | redact_urls) ;; esac
+  [ -n "${REPORT_OPEN:-}" ] && printf '%s\n' "$l" >&3; return 0
+}
 
 rule() { local n=$1 s=""; while [ "$n" -gt 0 ]; do s="$s$S_RULE"; n=$((n-1)); done; printf '%s' "$s"; }
 
@@ -1083,10 +1098,13 @@ section_git() {
   fi
   [ -n "$GIT_URLS" ] || { [ -z "$GIT_TOKEN_ENV" ] || info "Git credentials" "--git-token-env needs a --git-url to test"; return 0; }
   have git || { info "git" "not installed: can't test the repository"; return 0; }
+  local su
   for u in $GIT_URLS; do
     h=${u#*://}; h=${h#*@}; h=${h%%/*}; h=${h%%:*}
+    su=$(safe_url "$u")
+    [ "$su" != "$u" ] && info "Git credentials" "$su has a token in it, hidden here and in the report. --git-token-env VAR keeps it out of your shell history too"
     git_cfg "$h"
-    spin_start "Reading $u"
+    spin_start "Reading $su"
     local out rc
     out=$(GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/true GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$WORK/.gitconfig" HOME="$WORK" \
           with_timeout 40 git ls-remote --heads "$u" 2>&1 >/dev/null; printf '\n%s' "$?")
@@ -1095,13 +1113,13 @@ section_git() {
     case $h in *bitbucket.org) if [ -n "$GIT_USER" ]; then bb_hint=" Bitbucket Cloud: check that $GIT_USER is the account's Bitbucket user name, not its email."
       else bb_hint=" Bitbucket Cloud: an API token needs --git-user <Bitbucket user name>. Without it the check uses x-bitbucket-api-token-auth, which works only for access tokens."; fi ;; esac
     if [ "$rc" = 0 ]; then
-      if [ -n "$GIT_TOKEN_ENV" ]; then pass "Repository $(basename "$u")" "auth OK: the token can read $u"
+      if [ -n "$GIT_TOKEN_ENV" ]; then pass "Repository $(basename "$u")" "auth OK: the token can read $su"
       else pass "Repository $(basename "$u")" "readable without credentials (a public repository)"; fi
       continue
     fi
     case $lc in
       *"repository not found"*|*"not found"*|*"does not exist"*|*"404"*)
-        fail "Repository $(basename "$u")" "repository not found: $u" \
+        fail "Repository $(basename "$u")" "repository not found: $su" \
           "Check the URL. Git hosts also answer 'not found' for a private repository when the token can't see it, so check the token's access too." ;;
       *"authentication failed"*|*"invalid username or token"*|*"invalid credentials"*|*"401"*|*"403"*|*"access denied"*|*"permission"*)
         if [ -n "$GIT_TOKEN_ENV" ]; then
@@ -1117,7 +1135,7 @@ section_git() {
         fail "Repository $(basename "$u")" "can't reach $h: $(printf '%s' "$out" | head -1 | cut -c1-100)" "See the HTTPS check above." ;;
       *"ssl certificate"*|*"self-signed"*|*"unable to access"*certificate*)
         fail "Repository $(basename "$u")" "certificate not trusted: $(printf '%s' "$out" | head -1 | cut -c1-100)" "TLS inspection in the way. $(ca_fix)" ;;
-      *) fail "Repository $(basename "$u")" "git said: $(printf '%s' "$out" | head -1 | cut -c1-120)" "Run: git ls-remote $u" ;;
+      *) fail "Repository $(basename "$u")" "git said: $(printf '%s' "$out" | head -1 | cut -c1-120)" "Run: git ls-remote $su" ;;
     esac
   done
 }
@@ -1685,7 +1703,7 @@ if [ -n "${REPORT_OPEN:-}" ]; then
   i=0
   while [ $i -lt ${#REC_KIND[@]} ]; do
     rep "  [$(printf '%s' "${REC_KIND[$i]}" | tr '[:lower:]' '[:upper:]')] ${REC_LABEL[$i]}: ${REC_MSG[$i]}"
-    [ -n "${REC_HINT[$i]}" ] && printf '%s\n' "${REC_HINT[$i]}" | sed 's/^/      /' >&3
+    [ -n "${REC_HINT[$i]}" ] && printf '%s\n' "${REC_HINT[$i]}" | redact_urls | sed 's/^/      /' >&3
     i=$((i + 1))
   done
   exec 3>&-
