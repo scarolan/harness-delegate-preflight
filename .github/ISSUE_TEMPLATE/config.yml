@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Problems with the delegate itself
+    url: https://support.harness.io
+    about: This tool isn't supported by Harness. For the delegate, contact Harness Support.

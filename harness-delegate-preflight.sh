@@ -15,7 +15,7 @@
 #
 # Run with --help for every option. HDPF_SCRIPT_MARKER (the in-cluster check looks for this)
 
-VERSION="1.0.1"
+VERSION="1.0.2"
 DEFAULT_GAR_REPO="us-docker.pkg.dev/gar-prod-setup/harness-public/harness/delegate"
 DEFAULT_DH_REPO="harness/delegate"
 FALLBACK_TAG="26.11.90410"
@@ -28,7 +28,7 @@ SAAS_MANAGERS="https://app.harness.io https://app.harness.io/gratis https://app3
 # ---------------------------------------------------------------------------------------
 URL=""; ACCOUNT_ID=""; TARGET="auto"; NAMESPACE="harness-delegate-ng"; KCONTEXT=""
 IN_CLUSTER="auto"; IMAGE=""; IMAGE_PULL_SECRET=""; POD_LABELS=""; POD_TIMEOUT=300
-PROXY_OPT=""; NOPROXY_OPT=""; DIRECT_ONLY=0; EXTRA_CHECKS=""; REPORT=""; NO_REPORT=0
+PROXY_OPT=""; NOPROXY_OPT=""; KUBE_PROXY_OPT=""; POD_PROXY_OPT=""; TOLERATIONS=""; NODE_SELECTORS=""; DIRECT_ONLY=0; EXTRA_CHECKS=""; REPORT=""; NO_REPORT=0
 T=8; COLOR="auto"; SYMBOLS="auto"; INTERACTIVE="auto"; IN_POD=0; DO_PULL=0; VERBOSE=0
 HELM_VALUES=(); HELM_SETS=(); HELM_CHART=""; HELM_CHART_VERSION=""; HELM_MODE=0
 
@@ -48,7 +48,8 @@ Where will the delegate run?
   -t, --target TYPE       k8s, docker (a VM or host with Docker), or network (checks only
                           the network). Default: asks, or picks from what's installed
   -n, --namespace NS      Kubernetes namespace for the delegate [harness-delegate-ng]
-      --context CTX       kubectl context [the current one]
+      --context CTX       kubectl context [the current one]. For EKS, the cluster name alone
+                          works: it matches arn:aws:eks:...:cluster/NAME
       --no-in-cluster     Don't start the probe pod that tests the cluster's own network
       --image IMAGE       Delegate image to test [latest from Harness's registry]. Use this
                           if you mirror the image to your own registry
@@ -56,6 +57,11 @@ Where will the delegate run?
       --pod-label K=V     Extra label on the probe pod (repeat), e.g. to match a
                           NetworkPolicy that allows the delegate's egress
       --pod-timeout SECS  How long to wait for the probe pod to start [300]
+      --toleration KEY[=VALUE]:EFFECT   Toleration for the probe pod (repeat), e.g.
+                          CriticalAddonsOnly:NoSchedule when every node is tainted
+      --node-selector K=V Node label the probe pod must run on (repeat)
+      --pod-proxy URL     Proxy for the probe pod, if the cluster's differs from --proxy, or
+                          none. A proxy on localhost isn't passed in: the pod can't reach it
       --pull              With --target docker, really docker pull the image (about 1 GB)
 
 Installing with Helm? Give the same values you'll install with, and the probe pod runs as
@@ -71,6 +77,8 @@ Network
       --proxy URL         Proxy to test: http://host:port or http://user:pass@host:port.
                           Default: PROXY_HOST/PROXY_PORT, then HTTPS_PROXY from your shell
       --no-proxy LIST     Hosts that bypass the proxy [NO_PROXY from your shell]
+      --kube-proxy URL    Proxy for kubectl to reach the API server [HTTPS_PROXY from your
+                          shell, as kubectl uses it], e.g. an SSM or SSH tunnel on localhost
       --direct            Ignore proxy settings in the environment
       --check HOST[:PORT] Also test a host the delegate will need, such as your Git
                           server or artifact repo (repeat). Port 443 if not given
@@ -111,6 +119,10 @@ while [ $# -gt 0 ]; do
     --image-pull-secret) getval "$@"; IMAGE_PULL_SECRET=$OPTVAL ;;
     --pod-label) getval "$@"; POD_LABELS="$POD_LABELS $OPTVAL" ;;
     --pod-timeout) getval "$@"; POD_TIMEOUT=$OPTVAL ;;
+    --toleration) getval "$@"; TOLERATIONS="$TOLERATIONS $OPTVAL" ;;
+    --node-selector) getval "$@"; NODE_SELECTORS="$NODE_SELECTORS $OPTVAL" ;;
+    --pod-proxy) getval "$@"; POD_PROXY_OPT=$OPTVAL ;;
+    --kube-proxy) getval "$@"; KUBE_PROXY_OPT=$OPTVAL ;;
     --pull) DO_PULL=1 ;;
     -f|--values) getval "$@"; HELM_VALUES+=("$OPTVAL") ;;
     --set) getval "$@"; HELM_SETS+=("$OPTVAL") ;;
@@ -143,6 +155,12 @@ case $TARGET in auto|k8s|docker|network) ;; kubernetes) TARGET=k8s ;; vm|host) T
   *) usage_err "--target must be k8s, docker or network" ;; esac
 case $T in ''|*[!0-9]*) usage_err "--timeout must be a number of seconds" ;; esac
 case $POD_TIMEOUT in ''|*[!0-9]*) usage_err "--pod-timeout must be a number of seconds" ;; esac
+for o in $TOLERATIONS; do
+  case $o in *:NoSchedule|*:PreferNoSchedule|*:NoExecute) ;;
+    *) usage_err "--toleration must be KEY[=VALUE]:EFFECT, with EFFECT NoSchedule, PreferNoSchedule or NoExecute" ;; esac
+  case ${o%:*} in ''|=*) usage_err "--toleration needs a key: $o" ;; esac
+done
+for o in $NODE_SELECTORS; do case $o in ?*=*) ;; *) usage_err "--node-selector must be KEY=VALUE" ;; esac; done
 if [ "${#HELM_VALUES[@]}" -gt 0 ] || [ "${#HELM_SETS[@]}" -gt 0 ] || [ -n "$HELM_CHART" ]; then
   HELM_MODE=1
   case $TARGET in auto) TARGET=k8s ;; k8s) ;; *) usage_err "--values, --set and --chart are for --target k8s" ;; esac
@@ -308,6 +326,9 @@ with_timeout() {
 # Helpers: URLs, proxies, DNS, TCP, HTTP
 # ---------------------------------------------------------------------------------------
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+# A host that means "this machine": a proxy there is out of a pod's reach
+is_local_host() { case $(lower "$1") in localhost|localhost.*|127.*|::1|\[::1\]|0.0.0.0) return 0 ;; esac; return 1; }
+mask_url() { printf '%s' "$1" | sed 's#://\([^:@/]*\):[^@]*@#://\1:****@#'; }
 
 # parse_manager_url URL: sets MGR_BASE, MGR_HOST, MGR_PORT, MGR_SCHEME; may set ACCOUNT_ID
 parse_manager_url() {
@@ -714,7 +735,7 @@ section_proxy() {
   PROXY_URL=""; NOPROXY_LIST=""
   if [ "$DIRECT_ONLY" = 1 ]; then src=""
   elif [ -n "$PROXY_OPT" ]; then PROXY_URL=$PROXY_OPT; src="--proxy"
-  elif [ -n "${HDPF_FWD_PROXY:-}" ]; then PROXY_URL=$HDPF_FWD_PROXY; src="forwarded from the workstation"
+  elif [ -n "${HDPF_FWD_PROXY:-}" ]; then PROXY_URL=$HDPF_FWD_PROXY; src="the machine that started this pod"
   elif [ -n "${PROXY_HOST:-}" ]; then
     PROXY_URL="$(lower "${PROXY_SCHEME:-http}")://${PROXY_HOST}${PROXY_PORT:+:$PROXY_PORT}"; src="PROXY_HOST"
     if [ -n "${PROXY_USER:-}" ]; then
@@ -728,6 +749,22 @@ section_proxy() {
   if [ -n "$NOPROXY_OPT" ]; then NOPROXY_LIST=$NOPROXY_OPT
   elif [ -n "${HDPF_FWD_NOPROXY:-}" ]; then NOPROXY_LIST=$HDPF_FWD_NOPROXY
   else NOPROXY_LIST=${NO_PROXY:-${no_proxy:-}}; fi
+  # kubectl keeps reaching the API server the way it does in this shell: through its proxy
+  # settings (often an SSM or SSH tunnel on localhost), or --kube-proxy.
+  KUBE_ENV=(); KUBE_PROXY_SHOW=""
+  local v
+  if [ -n "$KUBE_PROXY_OPT" ]; then
+    KUBE_ENV=("HTTPS_PROXY=$KUBE_PROXY_OPT" "https_proxy=$KUBE_PROXY_OPT")
+    [ -n "${NO_PROXY:-${no_proxy:-}}" ] && KUBE_ENV[${#KUBE_ENV[@]}]="NO_PROXY=${NO_PROXY:-$no_proxy}"
+    KUBE_PROXY_SHOW="$(mask_url "$KUBE_PROXY_OPT") (--kube-proxy)"
+  else
+    for v in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy NO_PROXY no_proxy; do
+      [ -n "${!v:-}" ] && KUBE_ENV[${#KUBE_ENV[@]}]="$v=${!v}"
+    done
+    for v in HTTPS_PROXY https_proxy; do
+      [ -n "${!v:-}" ] && { KUBE_PROXY_SHOW="$(mask_url "${!v}") ($v from your shell)"; break; }
+    done
+  fi
   # From here on curl gets its proxy only from our config files.
   unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy NO_PROXY no_proxy
 
@@ -752,7 +789,9 @@ section_proxy() {
   fi
   if [ "$OS" = Darwin ] && [ "$IN_POD" = 0 ] && have scutil; then
     local sc; sc=$(scutil --proxy 2>/dev/null)
-    if printf '%s' "$sc" | grep -q 'ProxyAutoConfigEnable : 1'; then
+    if printf '%s' "$sc" | grep -q 'ProxyAutoConfigEnable : 1' && [ -n "$PROXY_OPT" ]; then
+      info "macOS proxy" "System Settings uses a PAC file; testing --proxy instead"
+    elif printf '%s' "$sc" | grep -q 'ProxyAutoConfigEnable : 1'; then
       warn "macOS proxy" "a PAC file is set in System Settings" \
         "The delegate can't use a PAC file. Ask your network team for the explicit proxy host and port, and test it with --proxy."
     elif printf '%s' "$sc" | grep -q 'HTTPSEnable : 1' && [ -z "$PROXY_URL" ]; then
@@ -856,6 +895,7 @@ Turn on time sync: sudo timedatectl set-ntp true (or chrony), then check with: t
     else
       DIRECT_OK=0; info "Without the proxy" "blocked, so the delegate must use the proxy (settings at the end)"
     fi
+    [ "$IN_POD" = 1 ] && printf '##HDPF|direct|%s||\n' "$DIRECT_OK"
   fi
 
   [ "$MGR_OK" = 1 ] || { MGR_FAILED=1; return; }
@@ -1244,7 +1284,13 @@ helm_render() {   # helm_render OUTFILE
   for a in "${HELM_SETS[@]}"; do hargs+=(--set "$a"); done
   hargs+=(--set "fullnameOverride=$HELM_REL" --set delegateToken=preflight-not-a-real-token
          --set existingDelegateToken= --set upgrader.enabled=false --set autoscaling.enabled=false)
-  with_timeout 120 helm "${hargs[@]}" > "$1" 2> "$WORK/helm.err"
+  # Runs before the proxy variables are unset, so helm reaches the chart repo through the
+  # shell's proxy; --proxy, if given, goes first
+  if [ -n "$PROXY_OPT" ]; then
+    with_timeout 120 env "HTTPS_PROXY=$PROXY_OPT" "https_proxy=$PROXY_OPT" helm "${hargs[@]}" > "$1" 2> "$WORK/helm.err"
+  else
+    with_timeout 120 helm "${hargs[@]}" > "$1" 2> "$WORK/helm.err"
+  fi
 }
 
 # Split a render into one file per object: $HELM_DIR/<Kind>-<name>.yaml, namespace removed
@@ -1332,16 +1378,43 @@ section_k8s() {
     fail "kubectl" "not installed" "Install kubectl and point it at the cluster: https://kubernetes.io/docs/tasks/tools/"
     return 1
   fi
-  [ -n "$KCONTEXT" ] && KUBECTL=(kubectl --context "$KCONTEXT")
-  local ctx server ver outp
+  KUBECTL=(kubectl); [ "${#KUBE_ENV[@]}" -gt 0 ] && KUBECTL=(env "${KUBE_ENV[@]}" kubectl)
+  local ctx server ver outp cnote=""
+  if [ -n "$KCONTEXT" ]; then
+    # EKS names contexts by ARN (arn:aws:eks:REGION:ACCOUNT:cluster/NAME): take NAME when it's unique
+    local all m close
+    all=$(kubectl config get-contexts -o name 2>/dev/null)
+    if ! printf '%s\n' "$all" | grep -qxF -- "$KCONTEXT"; then
+      m=$(printf '%s\n' "$all" | awk -v n="/$KCONTEXT" 'length($0) > length(n) && substr($0, length($0) - length(n) + 1) == n')
+      if [ -n "$m" ] && [ "$(printf '%s\n' "$m" | wc -l | tr -d ' ')" = 1 ]; then
+        cnote=", matched from --context $KCONTEXT"; KCONTEXT=$m
+      else
+        close=${m:-$(printf '%s\n' "$all" | grep -iF -- "$KCONTEXT")}
+        if [ -n "$close" ]; then
+          fail "kubectl context" "no context named $KCONTEXT" "Did you mean one of these? Pass it to --context:
+$(printf '%s\n' "$close" | head -8 | sed 's/^/  /')"
+        else
+          fail "kubectl context" "no context named $KCONTEXT" "Your contexts (kubectl config get-contexts):
+$(printf '%s\n' "$all" | head -8 | sed 's/^/  /')"
+        fi
+        return 1
+      fi
+    fi
+    KUBECTL+=(--context "$KCONTEXT")
+  fi
   ctx=$("${KUBECTL[@]}" config current-context 2>/dev/null); [ -n "$KCONTEXT" ] && ctx=$KCONTEXT
   if [ -z "$ctx" ]; then fail "kubectl context" "none set" "Pick the cluster: kubectl config use-context <name>, or pass --context."; return 1; fi
   server=$("${KUBECTL[@]}" config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null)
-  info "Context" "$ctx ($server)"
+  info "Context" "$ctx ($server$cnote)"
+  [ -n "$KUBE_PROXY_SHOW" ] && info "kubectl proxy" "$KUBE_PROXY_SHOW"
   spin_start "Contacting the API server"
   outp=$(k get --raw /version 2>&1)
   if [ $? != 0 ]; then
-    fail "API server" "$(printf '%s' "$outp" | tail -1 | cut -c1-140)" "kubectl can't reach the cluster. Check your VPN, kubeconfig and credentials."
+    local kfix="kubectl can't reach the cluster. Check your VPN, kubeconfig and credentials."
+    if [ -n "$KUBE_PROXY_SHOW" ]; then kfix="$kfix kubectl went through $KUBE_PROXY_SHOW: check that it's up."
+    else kfix="$kfix If the API server is only reachable through a tunnel or proxy (an SSM bastion, say),
+pass it: --kube-proxy http://localhost:PORT"; fi
+    fail "API server" "$(printf '%s' "$outp" | tail -1 | cut -c1-140)" "$kfix"
     return 1
   fi
   ver=$(printf '%s' "$outp" | grep -o '"gitVersion": *"[^"]*"' | cut -d'"' -f4)
@@ -1588,6 +1661,20 @@ section_in_cluster() {
   local labels="app.kubernetes.io/name=harness-delegate-preflight" l
   for l in $POD_LABELS; do labels="$labels,$l"; done
   local ips=""; [ -n "$IMAGE_PULL_SECRET" ] && ips=",\"imagePullSecrets\":[{\"name\":\"$IMAGE_PULL_SECRET\"}]"
+  # --toleration KEY[=VALUE]:EFFECT and --node-selector K=V, so the probe lands where the delegate will
+  local o tk tv tj="" nj=""
+  for o in $TOLERATIONS; do
+    tk=${o%:*}; tv=""
+    case $tk in *=*) tv=${tk#*=}; tk=${tk%%=*} ;; esac
+    if [ -n "$tv" ]; then tj="$tj,{\"key\":\"$tk\",\"operator\":\"Equal\",\"value\":\"$tv\",\"effect\":\"${o##*:}\"}"
+    else tj="$tj,{\"key\":\"$tk\",\"operator\":\"Exists\",\"effect\":\"${o##*:}\"}"; fi
+  done
+  for o in $NODE_SELECTORS; do nj="$nj,\"${o%%=*}\":\"${o#*=}\""; done
+  [ -n "$tj" ] && ips="$ips,\"tolerations\":[${tj#,}]"
+  [ -n "$nj" ] && ips="$ips,\"nodeSelector\":{${nj#,}}"
+  if [ "$hp" = 0 ] && [ -n "$TOLERATIONS$NODE_SELECTORS" ]; then
+    info "Probe placement" "--toleration and --node-selector don't apply with --values: the probe uses your values' tolerations and nodeSelector, as the delegate will"
+  fi
   local overrides="{\"apiVersion\":\"v1\",\"spec\":{\"terminationGracePeriodSeconds\":0,\"automountServiceAccountToken\":false${ips},\"containers\":[{\"name\":\"$name\",\"image\":\"$IMAGE\",\"command\":[\"sleep\",\"900\"],\"resources\":{\"requests\":{\"cpu\":\"50m\",\"memory\":\"128Mi\"},\"limits\":{\"memory\":\"512Mi\"}}}]}}"
   local outp
   if [ "$hp" != 0 ]; then
@@ -1644,7 +1731,28 @@ $fix"
         fail "Probe pod" "$reason: $(printf '%s' "$msg" | cut -c1-160)" ""; return ;;
     esac
     if [ "$sreason" = Unschedulable ] && [ "$waited" -gt 20 ]; then
-      fail "Probe pod" "can't be scheduled: $(printf '%s' "$smsg" | cut -c1-200)" "The delegate (1 CPU, 2 GB) won't schedule either. Check node capacity, taints and quotas."
+      local sfix="The delegate (1 CPU, 2 GB) won't schedule either. Check node capacity, taints and quotas."
+      case $smsg in *"untolerated taint"*)
+        local taints
+        taints=$(k get nodes -o jsonpath='{range .items[*]}{range .spec.taints[*]}{.key}{"="}{.value}{":"}{.effect}{"\n"}{end}{end}' 2>/dev/null \
+          | sed 's/=:/:/' | grep -v '^node\.kubernetes\.io/' | sort -u | head -5)
+        if [ "$hp" = 0 ]; then
+          sfix="The nodes have taints your values don't tolerate, so the delegate won't schedule either.
+Add tolerations to your values${taints:+ for: $(printf '%s' "$taints" | paste -sd ' ' -)}, or a nodeSelector for nodes without them."
+        else
+          sfix="The nodes have taints the probe doesn't tolerate. If the delegate will tolerate them (Helm: tolerations),
+rerun with the same: $(printf '%s\n' "${taints:-KEY[=VALUE]:EFFECT}" | sed 's/^/--toleration /' | paste -sd ' ' -)"
+        fi ;;
+      *"node affinity/selector"*)
+        if [ "$hp" = 0 ]; then
+          sfix="No node matches the nodeSelector or affinity in your values, so the delegate won't schedule either.
+Compare them with: kubectl get nodes --show-labels"
+        else
+          sfix="No node has the labels --node-selector asks for${NODE_SELECTORS:+ ($(echo $NODE_SELECTORS))}.
+Compare with: kubectl get nodes --show-labels"
+        fi ;;
+      esac
+      fail "Probe pod" "can't be scheduled: $(printf '%s' "$smsg" | cut -c1-200)" "$sfix"
       return
     fi
     case $phase in Failed|Succeeded) fail "Probe pod" "exited ($phase) before the checks ran" "The image needs bash and sleep."; return ;; esac
@@ -1662,9 +1770,20 @@ $fix"
   else pass "Image pull on the node" "image was already on the node (pod started in $(( $(date +%s) - t0 ))s)"; fi
 
   # Stream this script into the pod and run the network checks there
-  local fwd="" a
-  # The Helm pod has the delegate's own proxy settings, so this machine's aren't passed in
-  [ "$hp" != 0 ] && [ -n "$PROXY_URL" ] && fwd="HDPF_FWD_PROXY=$(printf '%q' "$PROXY_URL")"
+  local fwd="" a podpx=""
+  # The Helm pod has the delegate's own proxy settings, so this machine's aren't passed in.
+  # Nor is a proxy on this machine (an SSM or SSH tunnel on localhost): the pod can't reach it.
+  if [ "$hp" != 0 ]; then
+    POD_PX_SET=1
+    if [ -n "$POD_PROXY_OPT" ]; then
+      [ "$POD_PROXY_OPT" != none ] && podpx=$POD_PROXY_OPT
+      info "Probe pod proxy" "$([ -n "$podpx" ] && mask_url "$podpx" || printf none) (--pod-proxy)"
+    elif [ -n "$PROXY_URL" ] && is_local_host "$PX_HOST"; then
+      info "Probe pod proxy" "none: $PX_HOST is this machine, which the pod can't reach. Testing the pod's own way out (--pod-proxy URL if the cluster has a proxy)"
+    else podpx=$PROXY_URL; fi
+    POD_PX_URL=$podpx
+  fi
+  [ -n "$podpx" ] && fwd="HDPF_FWD_PROXY=$(printf '%q' "$podpx")"
   [ "$hp" != 0 ] && [ -n "$NOPROXY_LIST" ] && fwd="$fwd
 HDPF_FWD_NOPROXY=$(printf '%q' "$NOPROXY_LIST")"
   local args="--in-pod --color $COLOR --symbols $SYMBOLS --timeout $T --url $MGR_BASE"
@@ -1698,9 +1817,11 @@ HDPF_FWD_NOPROXY=$(printf '%q' "$NOPROXY_LIST")"
     fi
   }
   local kind label msg2 hnt
+  POD_DIRECT_OK=""
   while IFS='|' read -r _ kind label msg2 hnt; do
     case $kind in
       pass) N_PASS=$((N_PASS + 1)) ;;
+      direct) POD_DIRECT_OK=$label ;;
       warn) N_WARN=$((N_WARN + 1)); pod_flags; record warn "[pod] $label" "$msg2" "$(printf '%s' "$hnt" | tr '\037' '\n')" ;;
       fail) N_FAIL=$((N_FAIL + 1)); POD_FAILED=1; pod_flags; record fail "[pod] $label" "$msg2" "$(printf '%s' "$hnt" | tr '\037' '\n')" ;;
       DONE) POD_DONE=1 ;;
@@ -1712,7 +1833,16 @@ HDPF_FWD_NOPROXY=$(printf '%q' "$NOPROXY_LIST")"
   if [ "${POD_NET_FAILED:-0}" = 1 ] && [ "${MGR_OK:-0}" = 1 ]; then
     local dn=${HV_NAME:-<delegate-name>}
     out ""
-    if [ "${POD_PROXY_FAILED:-0}" = 1 ] && [ "$hp" = 0 ] && [ -n "$HV_PROXY" ]; then
+    if [ "${POD_PROXY_FAILED:-0}" = 1 ] && [ "$POD_DIRECT_OK" = 1 ]; then
+      out "  ${C_YEL}${S_WARN}${C_R} ${C_B}Pods get out of the cluster directly, but not through the proxy.${C_R}"
+      if [ "$hp" = 0 ] && [ -n "$HV_PROXY" ]; then
+        hint "The delegate doesn't need a proxy here: take $HV_PROXY out of your values (proxyHost,
+proxyPort, proxyScheme). If it must use the proxy, check that pods can reach it on that port."
+      else
+        hint "The delegate doesn't need a proxy here: rerun with --pod-proxy none to confirm. If it must use
+one, check that pods can reach $(mask_url "$POD_PX_URL") on that port, or give the right one with --pod-proxy."
+      fi
+    elif [ "${POD_PROXY_FAILED:-0}" = 1 ] && [ "$hp" = 0 ] && [ -n "$HV_PROXY" ]; then
       out "  ${C_YEL}${S_WARN}${C_R} ${C_B}The proxy in your values doesn't get pods out of the cluster.${C_R}"
       hint "The delegate pod goes through $HV_PROXY (proxyHost, proxyPort, proxyScheme). Check that pods can
 reach it on that port (a NetworkPolicy or the nodes' firewall), and that it allows the hosts above.
@@ -1889,12 +2019,24 @@ fi
 mgr=${WRONG_CLUSTER:-$MGR_BASE}
 out ""
 out "  ${C_B}Delegate settings for this network${C_R}"
+# In a cluster the delegate needs the proxy the probe pod used, not a tunnel on this machine
+SUM_PROXY=$PROXY_URL; SUM_DIRECT_OK=${DIRECT_OK:-0}; LOCAL_PX=""
+if [ "$TARGET" = k8s ]; then
+  [ -n "$PROXY_URL" ] && is_local_host "$PX_HOST" && LOCAL_PX=$PX_HOST
+  if [ "${POD_PX_SET:-0}" = 1 ]; then
+    SUM_PROXY=$POD_PX_URL; [ "$POD_PX_URL" != "$PROXY_URL" ] && SUM_DIRECT_OK=0
+    [ "${POD_DIRECT_OK:-}" = 1 ] && SUM_DIRECT_OK=1   # the pod got out without it
+  elif [ -n "$LOCAL_PX" ]; then SUM_PROXY=""; fi
+  [ -n "$SUM_PROXY" ] && [ "$SUM_PROXY" != "$PROXY_URL" ] && parse_proxy "$SUM_PROXY"
+  [ -n "$LOCAL_PX" ] && [ -z "$SUM_PROXY" ] && \
+    out "    ${C_D}No proxy below: $LOCAL_PX is this machine. If the cluster's pods need a proxy, give it with --pod-proxy.${C_R}"
+fi
 if [ "$TARGET" = k8s ] && [ "$HELM_MODE" = 1 ]; then
   [ "${WS_FAILED:-0}" = 1 ] && [ "$HV_POLL" != true ] && HV_FIX="${HV_FIX}pollForTasks: \"true\"
 "
   [ -n "$INTERCEPT_SEEN" ] && [ -z "$HV_CA" ] && HV_FIX="${HV_FIX}delegateCustomCa: {secretName: harness-delegate-ca}   # a secret with your proxy's root CA
 "
-  if [ -z "$HV_PROXY" ] && [ -n "$PROXY_URL" ] && [ "${DIRECT_OK:-0}" != 1 ]; then
+  if [ -z "$HV_PROXY" ] && [ -n "$SUM_PROXY" ] && [ "$SUM_DIRECT_OK" != 1 ]; then
     HV_FIX="${HV_FIX}proxyHost: $PX_HOST
 proxyPort: $PX_PORT
 proxyScheme: $(printf '%s' "$PX_SCHEME" | tr '[:lower:]' '[:upper:]')
@@ -1921,13 +2063,26 @@ elif [ "$TARGET" = k8s ]; then
   out "      --set managerEndpoint=$mgr \\"
   [ -n "$ACCOUNT_ID" ] && out "      --set accountId=$ACCOUNT_ID \\"
   out "      --set delegateDockerImage=${ALT_IMAGE:-${IMAGE:-$DEFAULT_GAR_REPO:$FALLBACK_TAG}} \\"
-  if [ -n "$PROXY_URL" ] && [ "${DIRECT_OK:-0}" != 1 ]; then
+  if [ -n "$SUM_PROXY" ] && [ "$SUM_DIRECT_OK" != 1 ]; then
     out "      --set proxyHost=$PX_HOST --set proxyPort=$PX_PORT --set proxyScheme=$(printf '%s' "$PX_SCHEME" | tr '[:lower:]' '[:upper:]') \\"
     [ -n "$PX_USER" ] && out "      --set proxyUser=<base64 user> --set proxyPassword=<base64 password> \\"
     out "      --set noProxy=${NOPROXY_LIST:-<internal hosts, comma-separated>} \\"
   fi
   [ "${WS_FAILED:-0}" = 1 ] && out "      --set pollForTasks=true \\"
   [ -n "$INTERCEPT_SEEN" ] && out "      --set delegateCustomCa.secretName=harness-delegate-ca \\"
+  # The probe's placement, so the delegate lands where the probe did (quoted: zsh globs [ ])
+  _i=0
+  for _o in $TOLERATIONS; do
+    _kv=${_o%:*}; _t="tolerations[$_i]"
+    case $_kv in
+      *=*) _s="$_t.key=${_kv%%=*},$_t.operator=Equal,$_t.value=${_kv#*=}" ;;
+      *) _s="$_t.key=$_kv,$_t.operator=Exists" ;;
+    esac
+    out "      --set-string '$_s,$_t.effect=${_o##*:}' \\"; _i=$((_i + 1))
+  done
+  for _o in $NODE_SELECTORS; do
+    out "      --set-string 'nodeSelector.$(printf '%s' "${_o%%=*}" | sed 's/\./\\./g')=${_o#*=}' \\"
+  done
   out "      --set delegateToken=<from Harness> --set delegateName=<name>"
 else
   out "    MANAGER_HOST_AND_PORT=$mgr"

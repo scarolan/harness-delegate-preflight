@@ -1,0 +1,66 @@
+name: The preflight got it wrong
+description: A wrong diagnosis, a missed problem, a confusing message, or a crash
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying it. The saved report is what helps most. **Before you paste it,
+        remove anything you don't want public**: account IDs, internal hostnames and IPs,
+        proxy hosts. Proxy passwords are already shown as `****`. Never paste a delegate token.
+  - type: input
+    id: version
+    attributes:
+      label: Preflight version
+      description: The first line of the output, e.g. "Harness Delegate preflight v1.0.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where the delegate will run
+      options:
+        - EKS
+        - GKE
+        - AKS
+        - OpenShift
+        - Rancher / RKE / k3s
+        - Other Kubernetes
+        - A VM or host with Docker
+        - Network check only
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: The command you ran
+      description: Replace the account ID and any credentials with placeholders
+      render: shell
+      placeholder: bash harness-delegate-preflight.sh -a <account ID> -t k8s --context my-cluster
+    validations:
+      required: true
+  - type: textarea
+    id: network
+    attributes:
+      label: How the network gets out
+      description: >-
+        Whatever you know: a proxy (explicit or PAC), TLS inspection (Zscaler, Netskope, ...),
+        a firewall allowlist, a NAT gateway, a tunnel or bastion to the API server (SSM, SSH),
+        a mirrored registry, admission policies (Binary Authorization, Gatekeeper, Kyverno).
+  - type: textarea
+    id: expected
+    attributes:
+      label: What went wrong
+      description: What it said, and what was actually the case (or what you expected)
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: The report
+      description: >-
+        The saved ./harness-delegate-preflight-<time>.txt (or the screen output). Attach the
+        file or paste it here, redacted.
+      render: text
+    validations:
+      required: true
