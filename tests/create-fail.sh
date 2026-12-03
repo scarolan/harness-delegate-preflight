@@ -12,7 +12,8 @@ IMG=us-docker.pkg.dev/gar-prod-setup/harness-public/harness/delegate:26.10.90318
 P='pods "hdpf-abcde" is forbidden'
 PASSED=0; FAILED=0
 
-# Load lower() and create_fail() from the script; fail() just prints what it was given
+# Load the script's wording, lower() and create_fail(); fail() just prints what it was given
+eval "$(sed -n '/^# Words the shared code uses/,/^# >>> lib/p' "$S" | grep -v '^#')"
 eval "$(sed -n '/^lower() /p; /^create_fail() {/,/^}/p' "$S")"
 fail() { printf '%s\n%s\n' "$2" "$3"; }
 
